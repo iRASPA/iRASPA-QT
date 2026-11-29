@@ -21,6 +21,7 @@
 
 #pragma once
 
+#include <ostream>
 #include "float3.h"
 #include "float4.h"
 #include "double3x3.h"
@@ -77,7 +78,7 @@ union float4x4
 
     return equal;
   };
-  inline bool operator!=(const double4x4& b) const {return !(*this == b);}
+  inline bool operator!=(const float4x4& b) const {return !(*this == b);}
 
   float4x4 const transpose(void);
   static float4x4 const inverse(const float4x4& right);
@@ -87,6 +88,8 @@ union float4x4
   static float4x4 Identity(void);
   static float4x4 AffinityMatrixToTransformationAroundArbitraryPoint(float4x4 m, float3 p);
   static float4x4 Rotationfloat4x4FromQuaternion(simd_quatd q);
+
+  friend std::ostream& operator<<(std::ostream& stream, const float4x4& v);
 };
 
 

@@ -92,7 +92,7 @@ public:
 
   inline double3 convertToCartesian(double3 s) {return _unitCell * s;}
   inline double3 convertToFractional(double3 r) {return _inverseUnitCell * r;}
-  inline double3 convertToNormalizedFractional(double3 r) {return (_inverseFullCell * r).fract();}
+  inline double3 convertToNormalizedFractional(double3 r) {return (_inverseUnitCell * r).fract();}
 
   int3 numberOfReplicas(double cutoff);
   int3 numberOfReplicas();
@@ -116,6 +116,7 @@ public:
   void setContentFlipY(bool value) {_contentFlip.y = value;}
   void setContentFlipZ(bool value) {_contentFlip.z = value;}
 private:
+  void updateFullCell();
   qint64 _versionNumber{2};
 
   int _zValue{1};

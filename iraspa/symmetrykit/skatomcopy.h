@@ -69,7 +69,7 @@ private:
     qint64 _tag;
     AtomCopyType _type;
     std::weak_ptr<SKAsymmetricAtom> _parent;
-    qint64 _asymmetricIndex;
+    qint64 _asymmetricIndex = -1;  // no asymmetric atom yet (it used to be left indeterminate)
 
     friend QDataStream &operator<<(QDataStream &, const std::shared_ptr<SKAtomCopy> &);
     friend QDataStream &operator>>(QDataStream &, std::shared_ptr<SKAtomCopy> &);

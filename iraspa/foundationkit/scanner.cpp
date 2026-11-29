@@ -24,6 +24,7 @@
 #include <QTextStream>
 #include <QFileInfo>
 #include "characterset.h"
+#include <cmath>
 
 Scanner::Scanner(QUrl &url, CharacterSet charactersToBeSkipped): _charactersToBeSkipped(charactersToBeSkipped)
 {
@@ -80,49 +81,44 @@ bool Scanner::scanCharacters(CharacterSet set, QString &into)
 {
   QString::const_iterator found = find_first_not_of(set.string(), _string, _scanLocation);
 
-  if (found>=_string.constEnd())
+  // the characters of the set up to the next other character, or up to the end of the string; none at all (the
+  // next character is not in the set, or the string is done) is no match, as for the other scans
+  if (found == _scanLocation || _scanLocation >= _string.constEnd())
   {
-    _scanLocation = _string.constEnd();
     into = QString("");
     return false;
   }
-
-  if(found < _string.constEnd())
-  {
-    into = QString(_scanLocation, found - _scanLocation);
-    _scanLocation = found;
-    return true;
-  }
-  _scanLocation = _string.constEnd();
-  into = QString("");
-  return false;
-
+  into = QString(_scanLocation, found - _scanLocation);
+  _scanLocation = found;
+  return true;
 }
 
 bool Scanner::scanLine(QString &into)
 {
   QString::const_iterator newlineLocation = find_first_of(CharacterSet::newlineCharacter().string(), _string, _scanLocation);
 
-  // not found
-  if (newlineLocation>=_string.constEnd())
+  // nothing left
+  if (_scanLocation >= _string.constEnd())
   {
-    _scanLocation = _string.constEnd();
     into = QString("");
     return false;
   }
 
-  // found
-  if(newlineLocation < _string.constEnd())
+  // the last line need not end with a newline
+  if (newlineLocation >= _string.constEnd())
+  {
+    into = QString(_scanLocation, _string.constEnd() - _scanLocation);
+    _scanLocation = _string.constEnd();
+  }
+  else
   {
     into = QString(_scanLocation, newlineLocation - _scanLocation);
     _scanLocation = newlineLocation+1;
-    return true;
   }
-
-  // found newline as the last character
-  _scanLocation = _string.constEnd();
-  into = QString("");
-  return false;
+  // a file with Windows line ends: the carriage return before the newline is not part of the line (it stayed on the
+  // last value of every line)
+  if (!into.isEmpty() && into.back() == QChar('\r')) into.chop(1);
+  return true;
 }
 
 bool Scanner::scanUpToCharacters(CharacterSet set, QString &into)
@@ -138,17 +134,14 @@ bool Scanner::scanUpToCharacters(CharacterSet set, QString &into)
 
   _scanLocation = found;
 
+  // up to the next character of the set, or up to the end of the string (the last token need not be followed by
+  // a delimiter)
   found = find_first_of(set.string(), _string, _scanLocation);
-
-  if(found < _string.constEnd())
-  {
-    into = QString(_scanLocation, found - _scanLocation);
-    _scanLocation = found;
-    return true;
-  }
-  _scanLocation = _string.constEnd();
-  into = QString("");
-  return false;
+  into = QString(_scanLocation, found - _scanLocation);
+  _scanLocation = found;
+  // nothing scanned (the location is at a character of the set): no match, as for the other scans, or a loop over the
+  // tokens stood still at a delimiter that is not skipped
+  return !into.isEmpty();
 }
 
 bool Scanner::isAtEnd()
@@ -167,43 +160,53 @@ bool Scanner::scanDouble(double &value)
   }
 
   _scanLocation = found;
+  const QString::const_iterator first = found;
 
+  // the token runs up to the next skipped character or to the end of the string
   found = find_first_of(_charactersToBeSkipped.string(), _string, _scanLocation);
+  const QString into = QString(first, found - first);
+  _scanLocation = found;
 
-  if(found < _string.constEnd())
+  // the whole token or nothing (QString::toDouble refuses a token it cannot read whole), and a number, not "nan"
+  // or "inf", which the conversion takes: as a coordinate, a cell length or an occupancy of a malformed file they
+  // went on into the arithmetic. A token that is not a number is left to be scanned as something else.
+  bool success = false;
+  const double converted = into.toDouble(&success);
+  if (!success || !std::isfinite(converted))
   {
-    QString into = QString(_scanLocation, found - _scanLocation);
-    _scanLocation = found;
-    bool success = false;
-    value = into.toDouble(&success);
-    return success;
+    _scanLocation = first;
+    return false;
   }
-  _scanLocation = _string.constEnd();
-  return false;
+  value = converted;
+  return true;
 }
 
 bool Scanner::scanInt(int &value)
 {
-    QString::const_iterator found = find_first_not_of(_charactersToBeSkipped.string(), _string, _scanLocation);
+  QString::const_iterator found = find_first_not_of(_charactersToBeSkipped.string(), _string, _scanLocation);
 
-    if (found>=_string.constEnd())
-    {
-      _scanLocation = _string.constEnd();
-      return false;
-    }
-
-    _scanLocation = found;
-
-    found = find_first_of(_charactersToBeSkipped.string(), _string, _scanLocation);
-
-    if(found < _string.constEnd())
-    {
-      QString into = QString(_scanLocation, found - _scanLocation);
-      _scanLocation = found;
-      bool success = false;
-      value = into.toInt(&success);
-      return success;
-    }
+  if (found>=_string.constEnd())
+  {
     _scanLocation = _string.constEnd();
     return false;
+  }
+
+  _scanLocation = found;
+  const QString::const_iterator first = found;
+
+  // the token runs up to the next skipped character or to the end of the string
+  found = find_first_of(_charactersToBeSkipped.string(), _string, _scanLocation);
+  const QString into = QString(first, found - first);
+  _scanLocation = found;
+
+  // the whole token or nothing; a token that is not an integer is left to be scanned as something else
+  bool success = false;
+  const int converted = into.toInt(&success);
+  if (!success)
+  {
+    _scanLocation = first;
+    return false;
+  }
+  value = converted;
+  return true;
 }

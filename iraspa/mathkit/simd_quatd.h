@@ -35,7 +35,7 @@ union simd_quatd
   static simd_quatd smallRandomQuaternion(double angleRange);
   static simd_quatd fromAxisAngle(double angle, double3 axis);
   double3 EulerAngles();
-  simd_quatd normalized();
+  simd_quatd normalized() const;
   static simd_quatd random();
   static simd_quatd yaw(double angle);
   static simd_quatd pitch(double angle);

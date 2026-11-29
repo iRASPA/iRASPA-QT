@@ -43,6 +43,8 @@ double3x3::double3x3(simd_quatd q)
    double sqy = q.iy*q.iy;
    double sqz = q.iz*q.iz;
 
+   // the zero quaternion (a default-constructed one) is no rotation: the identity, and not 0 / 0 everywhere
+   if (sqx + sqy + sqz + sqw == 0.0) sqw = 1.0;
    // invs (inverse square length) is only required if quaternion is not already normalised
    double invs = 1.0 / (sqx + sqy + sqz + sqw);
    m11 = ( sqx - sqy - sqz + sqw)*invs ; // since sqw + sqx + sqy + sqz =1/invs*invs
@@ -93,6 +95,23 @@ double3x3 double3x3::identity()
 }
 
 
+double double3x3::cosCellAngle(double angle) { return std::sin(0.5 * M_PI - angle); }
+double double3x3::sinCellAngle(double angle) { return std::cos(0.5 * M_PI - angle); }
+
+double3x3 double3x3::fromCellParameters(double a, double b, double c, double alpha, double beta, double gamma)
+{
+  const double cosAlpha = cosCellAngle(alpha);
+  const double cosBeta = cosCellAngle(beta);
+  const double cosGamma = cosCellAngle(gamma);
+  const double sinGamma = sinCellAngle(gamma);
+
+  const double temp = (cosAlpha - cosGamma * cosBeta) / sinGamma;
+  const double3 v1(a, 0.0, 0.0);
+  const double3 v2(b * cosGamma, b * sinGamma, 0.0);
+  const double3 v3(c * cosBeta, c * temp, c * std::sqrt(std::max(0.0, 1.0 - cosBeta * cosBeta - temp * temp)));
+  return double3x3(v1, v2, v3);
+}
+
 double double3x3::trace(void) const
 {
   return m11+m22+m33;
@@ -105,16 +124,17 @@ double3x3 const double3x3::inverse() const
    - m12 * (m21 * m33 - m23 * m31)
    + m13 * (m21 * m32 - m22 * m31);
 
+   const double inverseDeterminant = 1.0 / determinant;
    double3x3 inverse;
-   inverse.m11 = + (m22 * m33 - m32 * m23)/determinant;
-   inverse.m21 = - (m21 * m33 - m31 * m23)/determinant;
-   inverse.m31 = + (m21 * m32 - m31 * m22)/determinant;
-   inverse.m12 = - (m12 * m33 - m32 * m13)/determinant;
-   inverse.m22 = + (m11 * m33 - m31 * m13)/determinant;
-   inverse.m32 = - (m11 * m32 - m31 * m12)/determinant;
-   inverse.m13 = + (m12 * m23 - m22 * m13)/determinant;
-   inverse.m23 = - (m11 * m23 - m21 * m13)/determinant;
-   inverse.m33 = + (m11 * m22 - m21 * m12)/determinant;
+   inverse.m11 = + (m22 * m33 - m32 * m23) * inverseDeterminant;
+   inverse.m21 = - (m21 * m33 - m31 * m23) * inverseDeterminant;
+   inverse.m31 = + (m21 * m32 - m31 * m22) * inverseDeterminant;
+   inverse.m12 = - (m12 * m33 - m32 * m13) * inverseDeterminant;
+   inverse.m22 = + (m11 * m33 - m31 * m13) * inverseDeterminant;
+   inverse.m32 = - (m11 * m32 - m31 * m12) * inverseDeterminant;
+   inverse.m13 = + (m12 * m23 - m22 * m13) * inverseDeterminant;
+   inverse.m23 = - (m11 * m23 - m21 * m13) * inverseDeterminant;
+   inverse.m33 = + (m11 * m22 - m21 * m12) * inverseDeterminant;
 
    return inverse;
 }
@@ -126,16 +146,17 @@ double3x3 const double3x3::inverse(const double3x3& a)
    - a.m12 * (a.m21 * a.m33 - a.m23 * a.m31)
    + a.m13 * (a.m21 * a.m32 - a.m22 * a.m31);
 
+   const double inverseDeterminant = 1.0 / determinant;
    double3x3 inverse;
-   inverse.m11 = + (a.m22 * a.m33 - a.m32 * a.m23)/determinant;
-   inverse.m21 = - (a.m21 * a.m33 - a.m31 * a.m23)/determinant;
-   inverse.m31 = + (a.m21 * a.m32 - a.m31 * a.m22)/determinant;
-   inverse.m12 = - (a.m12 * a.m33 - a.m32 * a.m13)/determinant;
-   inverse.m22 = + (a.m11 * a.m33 - a.m31 * a.m13)/determinant;
-   inverse.m32 = - (a.m11 * a.m32 - a.m31 * a.m12)/determinant;
-   inverse.m13 = + (a.m12 * a.m23 - a.m22 * a.m13)/determinant;
-   inverse.m23 = - (a.m11 * a.m23 - a.m21 * a.m13)/determinant;
-   inverse.m33 = + (a.m11 * a.m22 - a.m21 * a.m12)/determinant;
+   inverse.m11 = + (a.m22 * a.m33 - a.m32 * a.m23) * inverseDeterminant;
+   inverse.m21 = - (a.m21 * a.m33 - a.m31 * a.m23) * inverseDeterminant;
+   inverse.m31 = + (a.m21 * a.m32 - a.m31 * a.m22) * inverseDeterminant;
+   inverse.m12 = - (a.m12 * a.m33 - a.m32 * a.m13) * inverseDeterminant;
+   inverse.m22 = + (a.m11 * a.m33 - a.m31 * a.m13) * inverseDeterminant;
+   inverse.m32 = - (a.m11 * a.m32 - a.m31 * a.m12) * inverseDeterminant;
+   inverse.m13 = + (a.m12 * a.m23 - a.m22 * a.m13) * inverseDeterminant;
+   inverse.m23 = - (a.m11 * a.m23 - a.m21 * a.m13) * inverseDeterminant;
+   inverse.m33 = + (a.m11 * a.m22 - a.m21 * a.m12) * inverseDeterminant;
 
    return inverse;
 }
@@ -170,16 +191,17 @@ double3x3 double3x3::inversetranpose()
   - m12 * (m21 * m33 - m23 * m31)
   + m13 * (m21 * m32 - m22 * m31);
 
-  double3x3 inverse;
-  inverse.m11 = + (m22 * m33 - m32 * m23)/determinant;
-  inverse.m12 = - (m21 * m33 - m31 * m23)/determinant;
-  inverse.m13 = + (m21 * m32 - m31 * m22)/determinant;
-  inverse.m21 = - (m12 * m33 - m32 * m13)/determinant;
-  inverse.m22 = + (m11 * m33 - m31 * m13)/determinant;
-  inverse.m23 = - (m11 * m32 - m31 * m12)/determinant;
-  inverse.m31 = + (m12 * m23 - m22 * m13)/determinant;
-  inverse.m32 = - (m11 * m23 - m21 * m13)/determinant;
-  inverse.m33 = + (m11 * m22 - m21 * m12)/determinant;
+  const double inverseDeterminant = 1.0 / determinant;
+   double3x3 inverse;
+  inverse.m11 = + (m22 * m33 - m32 * m23) * inverseDeterminant;
+  inverse.m12 = - (m21 * m33 - m31 * m23) * inverseDeterminant;
+  inverse.m13 = + (m21 * m32 - m31 * m22) * inverseDeterminant;
+  inverse.m21 = - (m12 * m33 - m32 * m13) * inverseDeterminant;
+  inverse.m22 = + (m11 * m33 - m31 * m13) * inverseDeterminant;
+  inverse.m23 = - (m11 * m32 - m31 * m12) * inverseDeterminant;
+  inverse.m31 = + (m12 * m23 - m22 * m13) * inverseDeterminant;
+  inverse.m32 = - (m11 * m23 - m21 * m13) * inverseDeterminant;
+  inverse.m33 = + (m11 * m22 - m21 * m12) * inverseDeterminant;
 
   return inverse;
 }

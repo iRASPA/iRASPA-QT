@@ -41,8 +41,11 @@ union double3
   inline double & operator [] (int i) { return v[i]; }
   inline const double & operator [] (int i) const { return v[i]; }
 
+  // normalises this vector in place and returns it (the port's long-standing API; callers rely on the mutation)
   double3 normalise();
-  double3 fract();
+  // returns a normalised copy and leaves this vector alone; a zero vector stays zero
+  double3 normalized() const;
+  double3 fract() const;
   static double3 randomVectorOnUnitSphere();
 
   inline double length() {return sqrt(x*x+y*y+z*z);}
@@ -50,12 +53,26 @@ union double3
   inline double length() const {return sqrt(x*x+y*y+z*z);}
   inline static double3 abs(double3 v1) {return double3(std::abs(v1.x), std::abs(v1.y), std::abs(v1.z));}
   inline static double3 rint(double3 const &v) {return double3(std::rint(v.x), std::rint(v.y), std::rint(v.z));}
-  inline static double3 fract(double3 const &v) {return double3(v.x - floor(v.x), v.y - floor(v.y), v.z - floor(v.z));}
+  // v - floor(v) rounds to 1.0 for tiny negative components (e.g. -5e-17); map that to 0.0 to stay in [0, 1)
+  inline static double3 fract(double3 const &v)
+  {
+    double3 s(v.x - std::floor(v.x), v.y - std::floor(v.y), v.z - std::floor(v.z));
+    if (s.x >= 1.0) s.x = 0.0;
+    if (s.y >= 1.0) s.y = 0.0;
+    if (s.z >= 1.0) s.z = 0.0;
+    return s;
+  }
   inline static double dot(const double3 &v1, const double3 &v2) {return v1.x*v2.x+v1.y*v2.y+v1.z*v2.z;}
   inline static double3 max(const double3 &v1, const double3 &v2) {return double3(std::max(v1.x,v2.x),std::max(v1.y,v2.y),std::max(v1.z,v2.z));}
   inline static double3 min(const double3 &v1, const double3 &v2) {return double3(std::min(v1.x,v2.x),std::min(v1.y,v2.y),std::min(v1.z,v2.z));}
   inline static double3 cross(const double3 &v1, const double3 &v2) {return double3(v1.y*v2.z - v2.y*v1.z, v1.z*v2.x - v2.z*v1.x, v1.x*v2.y - v2.x*v1.y);}
-  inline static double3 normalize(const double3 &v) {double f = 1.0 / sqrt((v.x * v.x) + (v.y * v.y) + (v.z * v.z)); return double3(f*v.x,f*v.y,f*v.z) ;}
+  inline static double3 normalize(const double3 &v)
+  {
+    // a zero vector stays zero, as in 'normalise()', instead of becoming NaN
+    double length = sqrt((v.x * v.x) + (v.y * v.y) + (v.z * v.z));
+    if (length == 0.0) return v;
+    return double3(v.x / length, v.y / length, v.z / length);
+  }
   inline static  double3 flip(double3 v, bool3 flip, double3 boundary) {return double3(flip.x ? boundary.x - v.x : v.x,
                                                                                        flip.y ? boundary.y - v.y : v.y,
                                                                                        flip.z ? boundary.z - v.z : v.z);}
@@ -76,16 +93,18 @@ union double3
 
   struct KeyHash{
       size_t operator()(const double3 &k) const{
-      size_t h1 = std::hash<double>()(k.x);
-      size_t h2 = std::hash<double>()(k.y);
-      size_t h3 = std::hash<double>()(k.z);
-      return (h1 ^ (h2 << 1)) ^ h3;
+      // combined in order: the earlier form, h1 ^ (h2 << 1) ^ h3, gave (a, b, c) and (c, b, a) the same hash
+      size_t seed = 0;
+      hash_combine(seed, k.x, k.y, k.z);
+      return seed;
       }
   };
 
+  // exact, as 'KeyHash' hashes the exact values; a tolerance cannot be used, since keys that compare equal must
+  // have equal hashes
   struct KeyEqual{
     bool operator()( const double3& lhs, const double3& rhs ) const{
-      return (std::fabs(lhs.x - rhs.x) < 1e-3) && std::fabs(lhs.y - rhs.y) < 1e-3 && std::fabs(lhs.z - rhs.z) < 1e-3;
+      return (lhs.x == rhs.x) && (lhs.y == rhs.y) && (lhs.z == rhs.z);
     }
   };
 };

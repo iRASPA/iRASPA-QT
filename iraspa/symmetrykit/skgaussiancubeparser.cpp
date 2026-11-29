@@ -252,8 +252,10 @@ void SKGaussianCubeParser::startParsing() noexcept(false)
     {
       for(int z=0;z<dimensions.z;z++) // Z is the inner loop
       {
-        double value;
-        _scanner.scanDouble(value);
+        // a value that is not a (finite) number is left where it is by the scanner: stop instead of going on with
+        // an indeterminate value
+        double value = 0.0;
+        if(!_scanner.scanDouble(value)) {throw std::runtime_error("Could not parse the grid data");}
         int index = x+dimensions.x*y+z*dimensions.x*dimensions.y;
         dataPoints[index] = value;
 

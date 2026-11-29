@@ -41,57 +41,164 @@ struct DirectedAdj
   std::size_t edgeIndex;
 };
 
+// Rank (0..3) of a set of integer lattice vectors, i.e. the dimensionality they span.
+//
+// In integers throughout. These are lattice translations, so how many directions they span is a property of
+// the integers themselves and there is no tolerance to choose: a vector is off a line when its cross product
+// with that line does not vanish, and off a plane when its product with the plane's normal does not, and
+// both tests are decided rather than estimated. (This was a Gaussian elimination in doubles with pivot
+// thresholds of 1e-9 and 1e-12.)
 int latticeRank(const std::vector<int3> &vectors)
 {
-  std::vector<std::array<double, 3>> rows;
-  rows.reserve(vectors.size());
+  using vector = std::array<std::int64_t, 3>;
+  auto cross = [](const vector &u, const vector &v) {
+    return vector{u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]};
+  };
+  auto nonZero = [](const vector &u) { return u[0] != 0 || u[1] != 0 || u[2] != 0; };
+  // A direction is what matters and not its length, so each is brought down to its lowest terms: left as they
+  // came, the normal grew as the square of the entries and its product with a third as their cube.
+  auto gcd = [](std::int64_t x, std::int64_t y) {
+    x = x < 0 ? -x : x;
+    y = y < 0 ? -y : y;
+    while (y != 0)
+    {
+      std::int64_t r = x % y;
+      x = y;
+      y = r;
+    }
+    return x;
+  };
+  auto reduced = [&gcd](vector u) {
+    const std::int64_t divisor = gcd(gcd(u[0], u[1]), u[2]);
+    if (divisor > 1)
+    {
+      for (std::int64_t &entry : u) entry /= divisor;
+    }
+    return u;
+  };
+
+  vector along{}, normal{};
+  int rank = 0;
   for (const auto &v : vectors)
   {
-    if (v.x != 0 || v.y != 0 || v.z != 0)
+    vector row{std::int64_t(v.x), std::int64_t(v.y), std::int64_t(v.z)};
+    if (!nonZero(row)) continue;
+    if (rank == 0)
     {
-      rows.push_back({double(v.x), double(v.y), double(v.z)});
+      along = reduced(row);
+      rank = 1;
     }
-  }
-  if (rows.empty()) return 0;
-
-  int rank = 0;
-  int nRows = int(rows.size());
-  for (int col = 0; col < 3; ++col)
-  {
-    if (rank >= nRows) break;
-    int pivot = -1;
-    double best = 1e-9;
-    for (int r = rank; r < nRows; ++r)
+    else if (rank == 1)
     {
-      double val = std::abs(rows[std::size_t(r)][std::size_t(col)]);
-      if (val > best)
+      vector off = cross(along, reduced(row));
+      if (nonZero(off))
       {
-        best = val;
-        pivot = r;
+        normal = reduced(off);
+        rank = 2;
       }
     }
-    if (pivot < 0) continue;
-    std::swap(rows[std::size_t(rank)], rows[std::size_t(pivot)]);
-    double pv = rows[std::size_t(rank)][std::size_t(col)];
-    for (int c = col; c < 3; ++c)
+    else
     {
-      rows[std::size_t(rank)][std::size_t(c)] /= pv;
+#if defined(__SIZEOF_INT128__)
+      const bool offPlane = static_cast<__int128>(normal[0]) * row[0] + static_cast<__int128>(normal[1]) * row[1] +
+                            static_cast<__int128>(normal[2]) * row[2] != 0;
+#else
+      // without a 128-bit integer the product is taken in the widest floating type: exact for any translation
+      // a channel system has (entries far below 2^31), which is where the sum of three products fits
+      const long double product = static_cast<long double>(normal[0]) * static_cast<long double>(row[0]) +
+                                  static_cast<long double>(normal[1]) * static_cast<long double>(row[1]) +
+                                  static_cast<long double>(normal[2]) * static_cast<long double>(row[2]);
+      const bool offPlane = product != 0.0L;
+#endif
+      if (offPlane) return 3;
     }
-    for (int r = 0; r < nRows; ++r)
+  }
+  return rank;
+}
+
+// A fractional position wrapped into [0, 1). A component just below a cell face (-1e-17, say) comes out of
+// the subtraction as exactly one, which is the next cell: it is wrapped to the cell it is counted in.
+double3 wrapUnit(double3 f)
+{
+  auto wrap = [](double x)
+  {
+    double wrapped = x - std::floor(x);
+    return (wrapped >= 1.0) ? 0.0 : wrapped;
+  };
+  return double3(wrap(f.x), wrap(f.y), wrap(f.z));
+}
+
+// The longest body diagonal of one voxel of an nx x ny x nz grid over the cell. Half of it is how far a
+// point of the voxel can be from its centre, whatever the shape of the cell. It is not the steps along the
+// three axes in quadrature: on a cell that is not orthogonal the edges of a voxel are not perpendicular, and
+// wherever two of them meet at an obtuse angle their difference is longer than their sum, so it is the
+// longest of the four diagonals that has to be taken.
+double longestVoxelDiagonal(const double3x3 &latticeVectors, int nx, int ny, int nz)
+{
+  double3 fractions(1.0 / double(nx), 1.0 / double(ny), 1.0 / double(nz));
+  double longest = 0.0;
+  for (double sy : {-1.0, 1.0})
+  {
+    for (double sz : {-1.0, 1.0})
     {
-      if (r == rank) continue;
-      double factor = rows[std::size_t(r)][std::size_t(col)];
-      if (std::abs(factor) > 1e-12)
+      longest = std::max(longest, (latticeVectors * double3(fractions.x, sy * fractions.y, sz * fractions.z)).length());
+    }
+  }
+  return longest;
+}
+
+// The widest an empty sphere can be in a periodic cell: any point lies in some image of the cell, within half
+// its longest diagonal of one of its corners, and the images of any one atom sit at the same offset from every
+// corner. A tangent sphere solved from four nearly coplanar atoms can come out arbitrarily wide; a vertex or
+// an edge wider than this bound is such a solution and no room at all (raspa3: the same bound keeps such
+// nodes out of the Voronoi network).
+double largestPossibleClearance(const double3x3 &latticeVectors, bool isPeriodic)
+{
+  if (!isPeriodic) return std::numeric_limits<double>::max();
+  double longest = 0.5 * longestVoxelDiagonal(latticeVectors, 1, 1, 1);
+  return longest > 0.0 ? longest * (1.0 + 1.0e-9) : std::numeric_limits<double>::max();
+}
+
+// Whether the three cell vectors are mutually perpendicular, in which case the image nearest in fractions is
+// the image nearest in Angstrom.
+bool cellIsOrthogonal(const double3x3 &latticeVectors)
+{
+  double3 a = latticeVectors[0];
+  double3 b = latticeVectors[1];
+  double3 c = latticeVectors[2];
+  double scale = std::max({double3::dot(a, a), double3::dot(b, b), double3::dot(c, c)});
+  return std::max({std::abs(double3::dot(a, b)), std::abs(double3::dot(a, c)), std::abs(double3::dot(b, c))}) <= 1.0e-12 * scale;
+}
+
+// The shortest periodic image of a fractional difference, in Cartesian terms. Rounding the fractional
+// difference gives the image nearest in fractions, which in a skewed cell is not always the one nearest in
+// Angstrom: there the neighbouring images are looked at as well.
+double3 nearestImage(const double3x3 &latticeVectors, double3 df, bool orthogonal)
+{
+  df.x -= std::rint(df.x);
+  df.y -= std::rint(df.y);
+  df.z -= std::rint(df.z);
+  double3 best = latticeVectors * df;
+  if (orthogonal) return best;
+  double bestSquared = double3::dot(best, best);
+  for (int i = -1; i <= 1; ++i)
+  {
+    for (int j = -1; j <= 1; ++j)
+    {
+      for (int k = -1; k <= 1; ++k)
       {
-        for (int c = col; c < 3; ++c)
+        if (i == 0 && j == 0 && k == 0) continue;
+        double3 candidate = latticeVectors * (df + double3(double(i), double(j), double(k)));
+        double candidateSquared = double3::dot(candidate, candidate);
+        if (candidateSquared < bestSquared)
         {
-          rows[std::size_t(r)][std::size_t(c)] -= factor * rows[std::size_t(rank)][std::size_t(c)];
+          bestSquared = candidateSquared;
+          best = candidate;
         }
       }
     }
-    rank += 1;
   }
-  return rank;
+  return best;
 }
 
 std::tuple<bool, bool, bool> latticeSpansAxes(const std::vector<int3> &vectors)
@@ -174,7 +281,8 @@ std::vector<ComponentAnalysis> extractConnectedComponents(
 }
 
 std::tuple<double, double, double, double> computeLimitingDiameters(
-    const SKApolloniusDiagram::ApolloniusNetwork &network)
+    const SKApolloniusDiagram::ApolloniusNetwork &network,
+    double maxClearance)
 {
   std::size_t n = network.vertices.size();
   if (n == 0 || network.edges.empty())
@@ -185,14 +293,14 @@ std::tuple<double, double, double, double> computeLimitingDiameters(
   std::set<double> rSet;
   for (const auto &v : network.vertices)
   {
-    if (v.clearanceRadius > 0.0)
+    if (v.clearanceRadius > 0.0 && v.clearanceRadius <= maxClearance)
     {
       rSet.insert(v.clearanceRadius);
     }
   }
   for (const auto &e : network.edges)
   {
-    if (e.bottleneckRadius > 0.0)
+    if (e.bottleneckRadius > 0.0 && e.bottleneckRadius <= maxClearance)
     {
       rSet.insert(e.bottleneckRadius);
     }
@@ -206,9 +314,12 @@ std::tuple<double, double, double, double> computeLimitingDiameters(
   auto evaluateAtRadius = [&](double rProbe) -> std::tuple<bool, bool, bool>
   {
     std::vector<bool> active(n, false);
+    // a vertex or an edge with no clearance is buried in the atoms: no sphere passes it, so a structure
+    // that percolates only through such edges does not percolate
     for (std::size_t i = 0; i < n; ++i)
     {
-      if (network.vertices[i].clearanceRadius >= rProbe - 1e-9)
+      if (network.vertices[i].clearanceRadius > 0.0 && network.vertices[i].clearanceRadius <= maxClearance &&
+          network.vertices[i].clearanceRadius >= rProbe - 1e-9)
       {
         active[i] = true;
       }
@@ -217,7 +328,9 @@ std::tuple<double, double, double, double> computeLimitingDiameters(
     for (std::size_t eIdx = 0; eIdx < network.edges.size(); ++eIdx)
     {
       const auto &e = network.edges[eIdx];
-      if (e.bottleneckRadius >= rProbe - 1e-9 && active[e.startVertex] && active[e.endVertex])
+      if (e.startVertex >= n || e.endVertex >= n) continue;
+      if (e.bottleneckRadius > 0.0 && e.bottleneckRadius <= maxClearance && e.bottleneckRadius >= rProbe - 1e-9 &&
+          active[e.startVertex] && active[e.endVertex])
       {
         adj[e.startVertex].push_back(DirectedAdj{e.endVertex, e.periodicShift, e.bottleneckRadius, eIdx});
         adj[e.endVertex].push_back(DirectedAdj{e.startVertex, -e.periodicShift, e.bottleneckRadius, eIdx});
@@ -271,7 +384,8 @@ std::tuple<double, double, double, double> computeLimitingDiameters(
 
 double computeIncludedAlongFreePath(
     const SKApolloniusDiagram::ApolloniusNetwork &network,
-    double globalDf)
+    double globalDf,
+    double maxClearance)
 {
   double rLim = 0.5 * globalDf;
   if (rLim <= 0.0) return 0.0;
@@ -280,7 +394,8 @@ double computeIncludedAlongFreePath(
   std::vector<bool> active(n, false);
   for (std::size_t i = 0; i < n; ++i)
   {
-    if (network.vertices[i].clearanceRadius >= rLim - 1e-7)
+    if (network.vertices[i].clearanceRadius > 0.0 && network.vertices[i].clearanceRadius <= maxClearance &&
+        network.vertices[i].clearanceRadius >= rLim - 1e-7)
     {
       active[i] = true;
     }
@@ -290,7 +405,9 @@ double computeIncludedAlongFreePath(
   for (std::size_t eIdx = 0; eIdx < network.edges.size(); ++eIdx)
   {
     const auto &e = network.edges[eIdx];
-    if (e.bottleneckRadius >= rLim - 1e-7 && active[e.startVertex] && active[e.endVertex])
+    if (e.startVertex >= n || e.endVertex >= n) continue;
+    if (e.bottleneckRadius > 0.0 && e.bottleneckRadius <= maxClearance && e.bottleneckRadius >= rLim - 1e-7 &&
+        active[e.startVertex] && active[e.endVertex])
     {
       adj[e.startVertex].push_back(DirectedAdj{e.endVertex, e.periodicShift, e.bottleneckRadius, eIdx});
       adj[e.endVertex].push_back(DirectedAdj{e.startVertex, -e.periodicShift, e.bottleneckRadius, eIdx});
@@ -335,9 +452,7 @@ std::vector<std::pair<double3, double>> deduplicateAndPruneSpheres(
     double3 f = isPeriodic ? (invLattice * sp.first) : sp.first;
     if (isPeriodic)
     {
-      f.x -= std::floor(f.x);
-      f.y -= std::floor(f.y);
-      f.z -= std::floor(f.z);
+      f = wrapUnit(f);
     }
     double3 c = isPeriodic ? (latticeVectors * f) : sp.first;
     wrapped.push_back(WrappedSphere{f, c, sp.second});
@@ -347,6 +462,7 @@ std::vector<std::pair<double3, double>> deduplicateAndPruneSpheres(
     return a.radius > b.radius;
   });
 
+  const bool orthogonal = cellIsOrthogonal(latticeVectors);
   std::vector<WrappedSphere> kept;
   for (const auto &cand : wrapped)
   {
@@ -356,11 +472,7 @@ std::vector<std::pair<double3, double>> deduplicateAndPruneSpheres(
       double3 dCart;
       if (isPeriodic)
       {
-        double3 df = cand.frac - existing.frac;
-        df.x -= std::rint(df.x);
-        df.y -= std::rint(df.y);
-        df.z -= std::rint(df.z);
-        dCart = latticeVectors * df;
+        dCart = nearestImage(latticeVectors, cand.frac - existing.frac, orthogonal);
       }
       else
       {
@@ -435,10 +547,10 @@ GridVoidAnalysis computeGridVoidAnalysis(
   int totalVoxels = nx * ny * nz;
 
   double3x3 invLattice = latticeVectors.inverse();
-  double voxelStepA = lenA / double(nx);
-  double voxelStepB = lenB / double(ny);
-  double voxelStepC = lenC / double(nz);
-  double voxelHalfDiag = 0.5 * std::sqrt(voxelStepA * voxelStepA + voxelStepB * voxelStepB + voxelStepC * voxelStepC);
+  // Half a voxel diagonal: how far a point may be from the nearest grid point. It is the longest of the
+  // voxel's four diagonals, which on a cell that is not orthogonal is not the three steps in quadrature.
+  double voxelHalfDiag = 0.5 * longestVoxelDiagonal(latticeVectors, nx, ny, nz);
+  const bool orthogonal = cellIsOrthogonal(latticeVectors);
 
   struct AtomFrac
   {
@@ -456,9 +568,7 @@ GridVoidAnalysis computeGridVoidAnalysis(
     double3 f = invLattice * at.first;
     if (isPeriodic)
     {
-      f.x -= std::floor(f.x);
-      f.y -= std::floor(f.y);
-      f.z -= std::floor(f.z);
+      f = wrapUnit(f);
     }
     double3 c = isPeriodic ? (latticeVectors * f) : at.first;
     double expR = at.second + probeRadius;
@@ -472,26 +582,39 @@ GridVoidAnalysis computeGridVoidAnalysis(
   double3 crossCA = double3::cross(cVec, aVec);
   double3 crossAB = double3::cross(aVec, bVec);
   double vol = std::abs(double3::dot(aVec, crossBC));
+  // a cell without volume has no widths to count voxels by
+  if (!(vol > 0.0)) return emptyResult;
   double perpA = vol / std::max(1e-12, crossBC.length());
   double perpB = vol / std::max(1e-12, crossCA.length());
   double perpC = vol / std::max(1e-12, crossAB.length());
 
   double maxInfluenceRadius = maxExpandedR + (computeMetrics ? 0.5 * std::max({perpA, perpB, perpC}) : 2.0 * voxelHalfDiag);
 
+  // In an orthogonal periodic cell the image of an atom nearest to a voxel is within half a cell of it along
+  // every axis, so nothing further than that needs looking at; in a skewed one it can be a whole cell away.
+  const int reachX = orthogonal ? nx / 2 + 1 : nx;
+  const int reachY = orthogonal ? ny / 2 + 1 : ny;
+  const int reachZ = orthogonal ? nz / 2 + 1 : nz;
+
   for (const auto &at : atomList)
   {
+    // How many voxels the influence of the atom reaches along each axis: a point within rInf of the atom is
+    // no more than rInf / width away from it in fractions of the cell, which is that times the number of
+    // voxels along the axis. (The count was taken in cells rather than in voxels, which left it at two voxels
+    // whatever the radius: the clearance was then only ever written next to the centre of an atom and the
+    // whole of the rest of the cell read as open.)
     double rInf = computeMetrics ? maxInfluenceRadius : (at.expandedRadius + 2.0 * voxelHalfDiag);
-    int dnx = int(std::ceil(rInf / perpA)) + 1;
-    int dny = int(std::ceil(rInf / perpB)) + 1;
-    int dnz = int(std::ceil(rInf / perpC)) + 1;
+    int dnx = int(std::ceil(rInf / perpA * double(nx))) + 1;
+    int dny = int(std::ceil(rInf / perpB * double(ny))) + 1;
+    int dnz = int(std::ceil(rInf / perpC * double(nz))) + 1;
 
     int cx = int(std::floor(at.frac.x * double(nx)));
     int cy = int(std::floor(at.frac.y * double(ny)));
     int cz = int(std::floor(at.frac.z * double(nz)));
 
-    int rxMax = isPeriodic ? std::min(dnx, nx) : dnx;
-    int ryMax = isPeriodic ? std::min(dny, ny) : dny;
-    int rzMax = isPeriodic ? std::min(dnz, nz) : dnz;
+    int rxMax = isPeriodic ? std::min(dnx, reachX) : dnx;
+    int ryMax = isPeriodic ? std::min(dny, reachY) : dny;
+    int rzMax = isPeriodic ? std::min(dnz, reachZ) : dnz;
 
     for (int dz = -rzMax; dz <= rzMax; ++dz)
     {
@@ -629,15 +752,10 @@ GridVoidAnalysis computeGridVoidAnalysis(
     }
     else
     {
-      int rootVoxel = compVoxels[0];
-      int rz0 = rootVoxel / (nx * ny);
-      int rrem0 = rootVoxel % (nx * ny);
-      int ry0 = rrem0 / nx;
-      int rx0 = rrem0 % nx;
-      double3 rootFrac((double(rx0) + 0.5) / double(nx),
-                       (double(ry0) + 0.5) / double(ny),
-                       (double(rz0) + 0.5) / double(nz));
-
+      // A pocket does not run away, but it can still straddle a cell boundary, so its voxels are taken at
+      // the images the flood reached them in, which lays it out in one piece however it wraps round the
+      // cell. The nearest image of any one voxel will not do: that folds a pocket reaching further than half
+      // a cell from that voxel back onto itself, and puts its centre somewhere other than its middle.
       double3 sumUnwrappedFrac(0.0, 0.0, 0.0);
       double maxCl = 0.0;
       std::vector<std::pair<double3, double>> rawPocketSpheres;
@@ -649,17 +767,10 @@ GridVoidAnalysis computeGridVoidAnalysis(
         int vrem = v % (nx * ny);
         int vy = vrem / nx;
         int vx = vrem % nx;
-        double3 vFrac((double(vx) + 0.5) / double(nx),
-                      (double(vy) + 0.5) / double(ny),
-                      (double(vz) + 0.5) / double(nz));
-        double3 df = vFrac - rootFrac;
-        if (isPeriodic)
-        {
-          df.x -= std::rint(df.x);
-          df.y -= std::rint(df.y);
-          df.z -= std::rint(df.z);
-        }
-        double3 unwrappedF = rootFrac + df;
+        const int3 &image = shiftToRoot[std::size_t(v)];
+        double3 unwrappedF((double(vx) + 0.5) / double(nx) + double(image.x),
+                           (double(vy) + 0.5) / double(ny) + double(image.y),
+                           (double(vz) + 0.5) / double(nz) + double(image.z));
         sumUnwrappedFrac += unwrappedF;
 
         double cl = double(clearanceGrid[std::size_t(v)]);
@@ -669,32 +780,20 @@ GridVoidAnalysis computeGridVoidAnalysis(
         rawPocketSpheres.push_back({cart, coverRadius});
       }
 
-      double3 meanFrac = sumUnwrappedFrac / double(compVoxels.size());
+      double3 meanUnwrappedFrac = sumUnwrappedFrac / double(compVoxels.size());
+      double3 meanUnwrappedCart = latticeVectors * meanUnwrappedFrac;
+      double3 meanFrac = meanUnwrappedFrac;
       if (isPeriodic)
       {
-        meanFrac.x -= std::floor(meanFrac.x);
-        meanFrac.y -= std::floor(meanFrac.y);
-        meanFrac.z -= std::floor(meanFrac.z);
+        meanFrac = wrapUnit(meanFrac);
       }
       double3 meanCart = latticeVectors * meanFrac;
 
+      // the reach of the pocket from its centre, both laid out in the same frame
       double boundR = 0.0;
       for (const auto &sp : rawPocketSpheres)
       {
-        double3 dCart;
-        if (isPeriodic)
-        {
-          double3 df = (invLattice * sp.first) - meanFrac;
-          df.x -= std::rint(df.x);
-          df.y -= std::rint(df.y);
-          df.z -= std::rint(df.z);
-          dCart = latticeVectors * df;
-        }
-        else
-        {
-          dCart = sp.first - meanCart;
-        }
-        boundR = std::max(boundR, dCart.length() + sp.second);
+        boundR = std::max(boundR, (sp.first - meanUnwrappedCart).length() + sp.second);
       }
 
       auto prunedSpheres = deduplicateAndPruneSpheres(rawPocketSpheres, latticeVectors, invLattice, isPeriodic, 64.0);
@@ -868,10 +967,9 @@ std::vector<std::pair<double3, double>> refineGridBlockingSpheres(
   int totalVoxels = nx * ny * nz;
 
   double3x3 invLattice = latticeVectors.inverse();
-  double voxelStepA = lenA / double(nx);
-  double voxelStepB = lenB / double(ny);
-  double voxelStepC = lenC / double(nz);
-  double voxelHalfDiag = 0.5 * std::sqrt(voxelStepA * voxelStepA + voxelStepB * voxelStepB + voxelStepC * voxelStepC);
+  // Half a voxel diagonal: how far a point may be from the nearest grid point. It is the longest of the
+  // voxel's four diagonals, which on a cell that is not orthogonal is not the three steps in quadrature.
+  double voxelHalfDiag = 0.5 * longestVoxelDiagonal(latticeVectors, nx, ny, nz);
 
   struct AtomFrac
   {
@@ -888,9 +986,7 @@ std::vector<std::pair<double3, double>> refineGridBlockingSpheres(
     double3 f = invLattice * at.first;
     if (isPeriodic)
     {
-      f.x -= std::floor(f.x);
-      f.y -= std::floor(f.y);
-      f.z -= std::floor(f.z);
+      f = wrapUnit(f);
     }
     double3 c = isPeriodic ? (latticeVectors * f) : at.first;
     double expR = at.second + probeRadius;
@@ -901,6 +997,8 @@ std::vector<std::pair<double3, double>> refineGridBlockingSpheres(
   double3 crossCA = double3::cross(cVec, aVec);
   double3 crossAB = double3::cross(aVec, bVec);
   double vol = std::abs(double3::dot(aVec, crossBC));
+  // a cell without volume has no widths to count voxels by
+  if (!(vol > 0.0)) return {};
   double perpA = vol / std::max(1e-12, crossBC.length());
   double perpB = vol / std::max(1e-12, crossCA.length());
   double perpC = vol / std::max(1e-12, crossAB.length());
@@ -910,10 +1008,11 @@ std::vector<std::pair<double3, double>> refineGridBlockingSpheres(
 
   for (const auto &at : atomList)
   {
+    // the reach of the atom in voxels along each axis (it was counted in cells: see computeGridVoidAnalysis).
     double rInf = at.expandedRadius + 3.0 * voxelHalfDiag;
-    int dnx = int(std::ceil(rInf / perpA)) + 1;
-    int dny = int(std::ceil(rInf / perpB)) + 1;
-    int dnz = int(std::ceil(rInf / perpC)) + 1;
+    int dnx = int(std::ceil(rInf / perpA * double(nx))) + 1;
+    int dny = int(std::ceil(rInf / perpB * double(ny))) + 1;
+    int dnz = int(std::ceil(rInf / perpC * double(nz))) + 1;
 
     int cx = int(std::floor(at.frac.x * double(nx)));
     int cy = int(std::floor(at.frac.y * double(ny)));
@@ -1109,6 +1208,12 @@ std::vector<std::pair<double3, double>> refineGridBlockingSpheres(
         if (vx < 0 || vx >= nx || vy < 0 || vy >= ny || vz < 0 || vz >= nz) continue;
       }
       int v = (vz * ny + vy) * nx + vx;
+      // A centre the probe fits at in a pocket is the pocket's, however near a channel: the margin round the
+      // channels is not followed into (or through) the points of a piece of void that does not run away.
+      // Followed wherever the clearance was within half a voxel of the probe, a window a little narrower than
+      // the probe joined the cage sealed behind it to the channel in front, and the cage was left unblocked
+      // although it is counted as a pocket.
+      if (isCore[std::size_t(v)] == 1 && isChannelCore[std::size_t(v)] == 0) continue;
       if (isAccessible[std::size_t(v)] == 0 && clearanceGrid[std::size_t(v)] >= rMarginThreshold)
       {
         isAccessible[std::size_t(v)] = 1;
@@ -1171,7 +1276,71 @@ std::vector<std::pair<double3, double>> refineGridBlockingSpheres(
     }
   }
 
-  double minStep = std::min({voxelStepA, voxelStepB, voxelStepC});
+  // The least a single step of the grid can carry a point away from the plane of the other two axes, the
+  // perpendicular width being the right measure of that in an oblique cell. A set of steps of which the
+  // largest is n spans at least n of these.
+  const double shortestStep = std::min({perpA / double(nx), perpB / double(ny), perpC / double(nz)});
+  const double unreachable = std::numeric_limits<double>::max();
+  const bool anyReachable = !bfsQueue.empty();
+
+  auto lengthOfSteps = [&](int di, int dj, int dk) -> double
+  {
+    return (latticeVectors * double3(double(di) / double(nx), double(dj) / double(ny), double(dk) / double(nz))).length();
+  };
+
+  // How far it is from a grid point to the nearest point a probe in a channel can be at, looked for no
+  // further than `furthest` because a sphere is never grown further than that anyway. The looking is done in
+  // shells about the point and stops as soon as no shell still to come could hold anything nearer than what
+  // has been found. (This was taken from the number of face steps to the channel times the shortest step,
+  // which is not a distance: three steps along three axes are a diagonal of 1.7 steps, so a sphere allowed
+  // that radius reached into the channel it was meant to stay out of.)
+  auto distanceToReachable = [&](int cx, int cy, int cz, double furthest) -> double
+  {
+    if (!anyReachable) return unreachable;
+
+    auto look = [&](int di, int dj, int dk, double &nearest)
+    {
+      int ix = cx + di;
+      int iy = cy + dj;
+      int iz = cz + dk;
+      if (isPeriodic)
+      {
+        ix = ((ix % nx) + nx) % nx;
+        iy = ((iy % ny) + ny) % ny;
+        iz = ((iz % nz) + nz) % nz;
+      }
+      else if (ix < 0 || ix >= nx || iy < 0 || iy >= ny || iz < 0 || iz >= nz)
+      {
+        return;
+      }
+      if (isAccessible[std::size_t((iz * ny + iy) * nx + ix)] == 0) return;
+      nearest = std::min(nearest, lengthOfSteps(di, dj, dk));
+    };
+
+    const int shells = int(std::ceil(furthest / shortestStep));
+    double nearest = unreachable;
+    for (int shell = 0; shell <= shells; ++shell)
+    {
+      if (nearest <= double(shell) * shortestStep) break;
+
+      for (int di = -shell; di <= shell; ++di)
+      {
+        for (int dj = -shell; dj <= shell; ++dj)
+        {
+          if (std::abs(di) == shell || std::abs(dj) == shell)
+          {
+            for (int dk = -shell; dk <= shell; ++dk) look(di, dj, dk, nearest);
+          }
+          else
+          {
+            look(di, dj, -shell, nearest);
+            if (shell != 0) look(di, dj, shell, nearest);
+          }
+        }
+      }
+    }
+    return nearest;
+  };
 
   std::vector<int> pocketVoxels;
   for (int i = 0; i < totalVoxels; ++i)
@@ -1206,14 +1375,27 @@ std::vector<std::pair<double3, double>> refineGridBlockingSpheres(
 
     double rClearance = double(clearanceGrid[std::size_t(v)]) + voxelHalfDiag;
     double safeRadius = rClearance;
-    if (!bfsQueue.empty())
+    if (anyReachable)
     {
+      // A reachable grid point stands for its voxel as the pocket's points stand for theirs, so the sphere
+      // stops half a voxel short of it: through the point itself it would hold half that voxel, which is
+      // room the molecule is owed. The look for the nearest reachable point has to go that half voxel
+      // further. The number of face steps to the channel gives a bound that spares the look for a point deep
+      // in a pocket: that many steps span at least a third as many along one axis.
       double dSteps = double(distToChannel[std::size_t(v)]);
-      double maxSafeToChannel = std::max(0.0, (dSteps - 1.0) * minStep - voxelHalfDiag);
-      safeRadius = std::min(rClearance, maxSafeToChannel);
+      double lowerBound = std::floor(dSteps / 3.0) * shortestStep;
+      if (lowerBound - voxelHalfDiag < rClearance)
+      {
+        double toReachable = distanceToReachable(vx, vy, vz, rClearance + voxelHalfDiag);
+        double admissible = (toReachable == unreachable) ? unreachable : std::max(toReachable - voxelHalfDiag, 0.0);
+        safeRadius = std::min(rClearance, admissible);
+      }
     }
-    double finalR = std::max(voxelHalfDiag * 1.05, safeRadius);
-    candidates.push_back(CandidateSphere{v, f, c, finalR});
+    // A pocket point nearer to somewhere reachable than the grid can resolve leaves nothing to place a
+    // sphere in. It is a neck the grid has closed rather than a pocket, and holds no volume, so it is passed
+    // over. (It was given a sphere of a little over half a voxel diagonal regardless, into the channel.)
+    if (safeRadius < voxelHalfDiag) continue;
+    candidates.push_back(CandidateSphere{v, f, c, safeRadius});
   }
 
   std::sort(candidates.begin(), candidates.end(), [](const CandidateSphere &a, const CandidateSphere &b) {
@@ -1233,9 +1415,9 @@ std::vector<std::pair<double3, double>> refineGridBlockingSpheres(
     double rCover = std::max(0.0, cand.radius - voxelHalfDiag);
     if (rCover <= 0.0) continue;
 
-    int dnx = int(std::ceil(rCover / perpA)) + 1;
-    int dny = int(std::ceil(rCover / perpB)) + 1;
-    int dnz = int(std::ceil(rCover / perpC)) + 1;
+    int dnx = int(std::ceil(rCover / perpA * double(nx))) + 1;
+    int dny = int(std::ceil(rCover / perpB * double(ny))) + 1;
+    int dnz = int(std::ceil(rCover / perpC * double(nz))) + 1;
 
     int vz = cand.voxelIdx / (nx * ny);
     int vrem = cand.voxelIdx % (nx * ny);
@@ -1296,19 +1478,25 @@ SKApolloniusPoreAnalysis::PoreTopologyResult SKApolloniusPoreAnalysis::analyze(
   std::size_t numVertices = network.vertices.size();
   double3x3 invLattice = isPeriodic ? latticeVectors.inverse() : double3x3::identity();
 
+  const double maxClearance = largestPossibleClearance(latticeVectors, isPeriodic);
+
   double globalDi = 0.0;
   for (const auto &v : network.vertices)
   {
-    if (v.clearanceRadius > 0.0)
+    if (v.clearanceRadius > 0.0 && v.clearanceRadius <= maxClearance)
     {
       globalDi = std::max(globalDi, 2.0 * v.clearanceRadius);
     }
   }
 
   std::vector<bool> vertexActive(numVertices, false);
+  // a vertex or an edge with no clearance is buried in the atoms and takes no part, whatever the probe
+  // (at a probe of no size the tolerance below otherwise let them in, and a structure could percolate
+  // through its own atoms)
   for (std::size_t i = 0; i < numVertices; ++i)
   {
-    if (network.vertices[i].clearanceRadius >= probeRadius - 1e-7)
+    if (network.vertices[i].clearanceRadius > 0.0 && network.vertices[i].clearanceRadius <= maxClearance &&
+        network.vertices[i].clearanceRadius >= probeRadius - 1e-7)
     {
       vertexActive[i] = true;
     }
@@ -1318,7 +1506,10 @@ SKApolloniusPoreAnalysis::PoreTopologyResult SKApolloniusPoreAnalysis::analyze(
   for (std::size_t eIdx = 0; eIdx < network.edges.size(); ++eIdx)
   {
     const auto &e = network.edges[eIdx];
-    if (e.bottleneckRadius >= probeRadius - 1e-7 &&
+    if (e.startVertex >= numVertices || e.endVertex >= numVertices) continue;
+    if (e.bottleneckRadius > 0.0 &&
+        e.bottleneckRadius <= maxClearance &&
+        e.bottleneckRadius >= probeRadius - 1e-7 &&
         vertexActive[e.startVertex] &&
         vertexActive[e.endVertex])
     {
@@ -1438,9 +1629,7 @@ SKApolloniusPoreAnalysis::PoreTopologyResult SKApolloniusPoreAnalysis::analyze(
       double3 meanFrac = isPeriodic ? (invLattice * meanUnwrappedCart) : meanUnwrappedCart;
       if (isPeriodic)
       {
-        meanFrac.x -= std::floor(meanFrac.x);
-        meanFrac.y -= std::floor(meanFrac.y);
-        meanFrac.z -= std::floor(meanFrac.z);
+        meanFrac = wrapUnit(meanFrac);
       }
       double3 wrappedCenterCart = isPeriodic ? (latticeVectors * meanFrac) : meanUnwrappedCart;
 
@@ -1468,8 +1657,8 @@ SKApolloniusPoreAnalysis::PoreTopologyResult SKApolloniusPoreAnalysis::analyze(
     }
   }
 
-  auto [globalDf, dfA, dfB, dfC] = computeLimitingDiameters(network);
-  double globalDif = computeIncludedAlongFreePath(network, globalDf);
+  auto [globalDf, dfA, dfB, dfC] = computeLimitingDiameters(network, maxClearance);
+  double globalDif = computeIncludedAlongFreePath(network, globalDf, maxClearance);
 
   if (!atoms.empty())
   {

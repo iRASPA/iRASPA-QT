@@ -25,11 +25,13 @@
 #include <vector>
 #include <optional>
 #include "ringmatrix.h"
+#include <stdexcept>
+#include <string>
 
 class Matrix
 {
 public:
-  Matrix(int rows, int columns, int initialValue);
+  Matrix(int rows, int columns, double initialValue);
 
   int rows() const {return _rows;}
   int columns() const {return _columns;}
@@ -47,17 +49,24 @@ private:
 
 inline Matrix operator*(const RingMatrix &a, const Matrix &b)
 {
+  if (a.columns() != b.rows())
+  {
+    throw std::invalid_argument("Matrix product: " + std::to_string(a.columns()) +
+                                " columns of the left factor do not match " + std::to_string(b.rows()) +
+                                " rows of the right factor");
+  }
   Matrix results = Matrix(a.rows(), b.columns(), 0);
+  // i, k, j: the inner loop runs along a row of b and the same row of the result at stride one (the sum over k
+  // of every entry is still taken in ascending k, so the values are the ones of the i, j, k order)
   for(int i=0;i<a.rows();i++)
   {
-    for(int j=0;j<b.columns();j++)
+    for(int k=0;k<a.columns();k++)
     {
-      double v = 0;
-      for(int k=0;k<a.columns();k++)
+      const double aik = a(i,k);
+      for(int j=0;j<b.columns();j++)
       {
-        v += a(i,k) * b(k,j);
+        results(i,j) += aik * b(k,j);
       }
-      results(i,j) = v;
     }
   }
   return results;
@@ -65,17 +74,24 @@ inline Matrix operator*(const RingMatrix &a, const Matrix &b)
 
 inline Matrix operator*(const Matrix &a, const RingMatrix &b)
 {
+  if (a.columns() != b.rows())
+  {
+    throw std::invalid_argument("Matrix product: " + std::to_string(a.columns()) +
+                                " columns of the left factor do not match " + std::to_string(b.rows()) +
+                                " rows of the right factor");
+  }
   Matrix results = Matrix(a.rows(), b.columns(), 0);
+  // i, k, j: the inner loop runs along a row of b and the same row of the result at stride one (the sum over k
+  // of every entry is still taken in ascending k, so the values are the ones of the i, j, k order)
   for(int i=0;i<a.rows();i++)
   {
-    for(int j=0;j<b.columns();j++)
+    for(int k=0;k<a.columns();k++)
     {
-      double v = 0;
-      for(int k=0;k<a.columns();k++)
+      const double aik = a(i,k);
+      for(int j=0;j<b.columns();j++)
       {
-        v += a(i,k) * b(k,j);
+        results(i,j) += aik * b(k,j);
       }
-      results(i,j) = v;
     }
   }
   return results;

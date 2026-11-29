@@ -14,6 +14,7 @@
 #define _MARCHINGCUBES_H_
 
 #include <vector>
+#include <array>
 #include <mathkit.h>
 
 //_____________________________________________________________________________
@@ -115,6 +116,12 @@ public :
    * \param originalMC true for the original Marching Cubes
    */
   inline void set_method    ( const bool originalMC = false ) { _originalMC = originalMC ; }
+  /**
+   * declares the grid periodic: its last plane along each axis repeats its first, and the gradient at either
+   * is the central difference read round the join rather than a one-sided difference stopping at it.
+   * The grids iRASPA builds are periodic (the gradient always read round the join here), so this is the default.
+   */
+  inline void set_periodic  ( const bool periodic ) { _periodic = periodic ; }
 
   // Data access
   /**
@@ -124,7 +131,7 @@ public :
    * \param k height of the cube
    */
     inline float get_data(const int3 &coord) const {
-        return _data[ coord.x + coord.y*_size_x + coord.z*_size_x*_size_y];
+        return _data[ static_cast<size_t>(coord.x) + static_cast<size_t>(coord.y)*static_cast<size_t>(_size_x) + static_cast<size_t>(coord.z)*static_cast<size_t>(_size_x)*static_cast<size_t>(_size_y)];
     }
 
   /**
@@ -134,7 +141,7 @@ public :
    * \param j ordinate of the cube
    * \param k height of the cube
    */
-  inline void  set_data  ( const real val, const int i, const int j, const int k ) { _data[ i + j*_size_x + k*_size_x*_size_y] = val ; }
+  inline void  set_data  ( const real val, const int i, const int j, const int k ) { _data[ static_cast<size_t>(i) + static_cast<size_t>(j)*static_cast<size_t>(_size_x) + static_cast<size_t>(k)*static_cast<size_t>(_size_x)*static_cast<size_t>(_size_y)] = val ; }
 
   // Data initialization
   /** inits temporary structures (must set sizes before call) : the grid and the vertex index per cube */
@@ -208,21 +215,21 @@ protected :
    * \param j ordinate of the cube
    * \param k height of the cube
    */
-  inline int   get_x_vert( const int i, const int j, const int k ) const { return _x_verts[ i + j*_size_x + k*_size_x*_size_y] ; }
+  inline int   get_x_vert( const int i, const int j, const int k ) const { return _x_verts[ static_cast<size_t>(i) + static_cast<size_t>(j)*static_cast<size_t>(_size_x) + static_cast<size_t>(k)*static_cast<size_t>(_size_x)*static_cast<size_t>(_size_y)] ; }
   /**
    * accesses the pre-computed vertex index on the lower longitudinal edge of a specific cube
    * \param i abscisse of the cube
    * \param j ordinate of the cube
    * \param k height of the cube
    */
-  inline int   get_y_vert( const int i, const int j, const int k ) const { return _y_verts[ i + j*_size_x + k*_size_x*_size_y] ; }
+  inline int   get_y_vert( const int i, const int j, const int k ) const { return _y_verts[ static_cast<size_t>(i) + static_cast<size_t>(j)*static_cast<size_t>(_size_x) + static_cast<size_t>(k)*static_cast<size_t>(_size_x)*static_cast<size_t>(_size_y)] ; }
   /**
    * accesses the pre-computed vertex index on the lower vertical edge of a specific cube
    * \param i abscisse of the cube
    * \param j ordinate of the cube
    * \param k height of the cube
    */
-  inline int   get_z_vert( const int i, const int j, const int k ) const { return _z_verts[ i + j*_size_x + k*_size_x*_size_y] ; }
+  inline int   get_z_vert( const int i, const int j, const int k ) const { return _z_verts[ static_cast<size_t>(i) + static_cast<size_t>(j)*static_cast<size_t>(_size_x) + static_cast<size_t>(k)*static_cast<size_t>(_size_x)*static_cast<size_t>(_size_y)] ; }
 
   /**
    * sets the pre-computed vertex index on the lower horizontal edge of a specific cube
@@ -231,7 +238,7 @@ protected :
    * \param j ordinate of the cube
    * \param k height of the cube
    */
-  inline void  set_x_vert( const int val, const int i, const int j, const int k ) { _x_verts[ i + j*_size_x + k*_size_x*_size_y] = val ; }
+  inline void  set_x_vert( const int val, const int i, const int j, const int k ) { _x_verts[ static_cast<size_t>(i) + static_cast<size_t>(j)*static_cast<size_t>(_size_x) + static_cast<size_t>(k)*static_cast<size_t>(_size_x)*static_cast<size_t>(_size_y)] = val ; }
   /**
    * sets the pre-computed vertex index on the lower longitudinal edge of a specific cube
    * \param val the index of the new vertex
@@ -239,7 +246,7 @@ protected :
    * \param j ordinate of the cube
    * \param k height of the cube
    */
-  inline void  set_y_vert( const int val, const int i, const int j, const int k ) { _y_verts[ i + j*_size_x + k*_size_x*_size_y] = val ; }
+  inline void  set_y_vert( const int val, const int i, const int j, const int k ) { _y_verts[ static_cast<size_t>(i) + static_cast<size_t>(j)*static_cast<size_t>(_size_x) + static_cast<size_t>(k)*static_cast<size_t>(_size_x)*static_cast<size_t>(_size_y)] = val ; }
   /**
    * sets the pre-computed vertex index on the lower vertical edge of a specific cube
    * \param val the index of the new vertex
@@ -247,7 +254,7 @@ protected :
    * \param j ordinate of the cube
    * \param k height of the cube
    */
-  inline void  set_z_vert( const int val, const int i, const int j, const int k ) { _z_verts[ i + j*_size_x + k*_size_x*_size_y] = val ; }
+  inline void  set_z_vert( const int val, const int i, const int j, const int k ) { _z_verts[ static_cast<size_t>(i) + static_cast<size_t>(j)*static_cast<size_t>(_size_x) + static_cast<size_t>(k)*static_cast<size_t>(_size_x)*static_cast<size_t>(_size_y)] = val ; }
 
 //-----------------------------------------------------------------------------
 // Elements
@@ -264,6 +271,9 @@ protected :
     std::vector<int> _z_verts    ;  /**< pre-computed vertex indices on the lower vertical     edge of each cube */
 
   std::vector<Vertex> _vertices   ;  /**< vertex   buffer */
+  /** the field's gradient at each vertex, per grid step and with its length, which the normal of a vertex drops */
+  std::vector<std::array<real, 3>> _gradients ;
+  bool _periodic{true} ; /**< the last plane repeats the first, so gradients read round the join */
     std::vector<Triangle> _triangles  ;  /**< triangle buffer */
 
   int       _i          ;  /**< abscisse of the active cube */

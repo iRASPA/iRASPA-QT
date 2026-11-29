@@ -22,6 +22,7 @@
 #include "skseitzintegermatrix.h"
 #include <iostream>
 #include <cassert>
+#include <stdexcept>
 #include <QDebug>
 
 SKSeitzIntegerMatrix::SKSeitzIntegerMatrix()
@@ -55,9 +56,12 @@ SKSeitzIntegerMatrix::SKSeitzIntegerMatrix(char xvalue, char yvalue, char zvalue
 
   //qDebug() << "xyz: " << x <<", " << y <<"," << z;
 
-  assert(x<SKSeitzIntegerMatrix::SeitzData.size());
-  assert(y<SKSeitzIntegerMatrix::SeitzData.size());
-  assert(z<SKSeitzIntegerMatrix::SeitzData.size());
+  // (the encoded characters index the table of rows: one outside it read past the table)
+  if (x >= SKSeitzIntegerMatrix::SeitzData.size() || y >= SKSeitzIntegerMatrix::SeitzData.size() ||
+      z >= SKSeitzIntegerMatrix::SeitzData.size())
+  {
+    throw std::invalid_argument("SKSeitzIntegerMatrix: an encoded symmetry operation outside the table");
+  }
 
   int3 r1 = int3(SKSeitzIntegerMatrix::SeitzData[x].r1(), SKSeitzIntegerMatrix::SeitzData[y].r1(), SKSeitzIntegerMatrix::SeitzData[z].r1());
   int3 r2 = int3(SKSeitzIntegerMatrix::SeitzData[x].r2(), SKSeitzIntegerMatrix::SeitzData[y].r2(), SKSeitzIntegerMatrix::SeitzData[z].r2());

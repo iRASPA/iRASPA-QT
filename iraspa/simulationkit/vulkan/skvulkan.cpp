@@ -360,6 +360,8 @@ SKVulkanBuffer SKVulkan::createBuffer(VkDeviceSize size, VkBufferUsageFlags usag
   allocInfo.memoryTypeIndex = findMemoryType(requirements.memoryTypeBits, properties);
   if (vkAllocateMemory(_device, &allocInfo, nullptr, &out.memory) != VK_SUCCESS)
   {
+    // (the buffer made above is released as the throw leaves)
+    vkDestroyBuffer(_device, out.buffer, nullptr);
     throw std::runtime_error("failed to allocate buffer memory");
   }
   vkBindBufferMemory(_device, out.buffer, out.memory, 0);

@@ -54,7 +54,7 @@ SKComputeIsosurface::SKComputeIsosurface(): SKOpenCL()
 
     _classifyCubesKernel = clCreateKernel(_program, "classifyCubes", &err);
     if (err != CL_SUCCESS) {throw std::runtime_error("OpenCL clCreateProgramWithSource failed at " __FILE__ ":" STRINGIZE(__LINE__));}
-    err = clGetKernelWorkGroupInfo(_constructHPLevelKernel, _clDeviceId, CL_KERNEL_WORK_GROUP_SIZE, sizeof(size_t), &_classifyCubesKernelWorkGroupSize, nullptr);
+    err = clGetKernelWorkGroupInfo(_classifyCubesKernel, _clDeviceId, CL_KERNEL_WORK_GROUP_SIZE, sizeof(size_t), &_classifyCubesKernelWorkGroupSize, nullptr);
     if (err != CL_SUCCESS) {throw std::runtime_error("OpenCL clGetKernelWorkGroupInfo failed at " __FILE__ ":" STRINGIZE(__LINE__));}
 
     _traverseHPKernel[4] = clCreateKernel(_program, "traverseHP16", &err);
@@ -115,6 +115,11 @@ std::vector<float4> SKComputeIsosurface::computeIsosurfaceGPUImplementation(int3
 {
   cl_int err;
 
+  if (!voxels || voxels->empty() || dimensions.x <= 0 || dimensions.y <= 0 || dimensions.z <= 0)
+  {
+    return {};
+  }
+
   int largestSize = std::max({dimensions.x,dimensions.y,dimensions.z});
   int powerOfTwo = 1;
   while(largestSize > pow(2,powerOfTwo))
@@ -125,7 +130,26 @@ std::vector<float4> SKComputeIsosurface::computeIsosurfaceGPUImplementation(int3
 
   size_t bufferSize = size;
   std::vector<cl_mem> images;
-  std::vector<cl_mem> buffers;
+
+  // What is made on the device below is released on leaving, by a return or a throw (it was released by hand
+  // at the end only: an error on the way, or a surface without triangles, left it on the device).
+  struct Handles
+  {
+    std::vector<cl_mem> made;
+    cl_mem keep(cl_mem memory) { if (memory) made.push_back(memory); return memory; }
+    ~Handles() { for (cl_mem memory : made) clReleaseMemObject(memory); }
+  } handles;
+
+  // The device image is the encompassing cube. A field with fewer values than that (a grid that is not that
+  // cube) is copied into one of the right size first: the image was otherwise read past the end of the field.
+  std::vector<cl_float> padded;
+  cl_float *volumeData = voxels->data();
+  if (voxels->size() < size * size * size)
+  {
+    padded.assign(size * size * size, 0.0f);
+    std::copy(voxels->begin(), voxels->end(), padded.begin());
+    volumeData = padded.data();
+  }
 
   for(int i=1; i<powerOfTwo; i++)
   {
@@ -150,7 +174,7 @@ std::vector<float4> SKComputeIsosurface::computeIsosurfaceGPUImplementation(int3
     }
 
     cl_image_desc imageDescriptor = cl_image_desc{CL_MEM_OBJECT_IMAGE3D, bufferSize, bufferSize, bufferSize, 0, 0, 0, 0, 0, nullptr};
-    images.push_back(clCreateImage(_clContext, CL_MEM_READ_WRITE, &imageFormat, &imageDescriptor, nullptr, &err));
+    images.push_back(handles.keep(clCreateImage(_clContext, CL_MEM_READ_WRITE, &imageFormat, &imageDescriptor, nullptr, &err)));
     if (err != CL_SUCCESS) {throw std::runtime_error("OpenCL clCreateImage failed at " __FILE__ ":" STRINGIZE(__LINE__));}
     bufferSize /= 2;
   }
@@ -158,14 +182,14 @@ std::vector<float4> SKComputeIsosurface::computeIsosurfaceGPUImplementation(int3
   // last one should always be CL_UNSIGNED_INT32 (because the sum is read back as integers)
   cl_image_format imageFormat = cl_image_format{CL_R, CL_UNSIGNED_INT32};
   cl_image_desc imageDescriptor = cl_image_desc{CL_MEM_OBJECT_IMAGE3D, bufferSize, bufferSize, bufferSize, 0, 0, 0, 0, 0, nullptr};
-  images.push_back(clCreateImage(_clContext, CL_MEM_READ_WRITE, &imageFormat, &imageDescriptor, nullptr, &err));
+  images.push_back(handles.keep(clCreateImage(_clContext, CL_MEM_READ_WRITE, &imageFormat, &imageDescriptor, nullptr, &err)));
   if (err != CL_SUCCESS) {throw std::runtime_error("OpenCL clCreateImage failed at " __FILE__ ":" STRINGIZE(__LINE__));}
 
 
   // Transfer dataset to device
   imageFormat = cl_image_format{CL_R, CL_FLOAT};
   imageDescriptor = cl_image_desc{CL_MEM_OBJECT_IMAGE3D, size, size, size, 0, 0, 0, 0, 0, nullptr};
-  cl_mem rawData = clCreateImage(_clContext, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, &imageFormat, &imageDescriptor, voxels->data(), nullptr);
+  cl_mem rawData = handles.keep(clCreateImage(_clContext, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, &imageFormat, &imageDescriptor, volumeData, &err));
   if (err != CL_SUCCESS) {throw std::runtime_error("OpenCL clCreateImage failed at " __FILE__ ":" STRINGIZE(__LINE__));}
 
 
@@ -229,6 +253,11 @@ std::vector<float4> SKComputeIsosurface::computeIsosurfaceGPUImplementation(int3
 
   cl_int sum2 = sum[0] + sum[1] + sum[2] + sum[3] + sum[4] + sum[5] + sum[6] + sum[7];
   int numberOfTriangles = int(sum2);
+  // (a count that wrapped round is no surface the device can hold)
+  if (numberOfTriangles < 0)
+  {
+    throw std::runtime_error("OpenCL isosurface: more triangles than the device kernels can index");
+  }
 
 
   qDebug() << "NUmber of triangles: " << numberOfTriangles;
@@ -236,7 +265,7 @@ std::vector<float4> SKComputeIsosurface::computeIsosurfaceGPUImplementation(int3
   // get the results and convert them to an OpenGL Vertex buffer object
   //===================================================================================================================================
 
-  std::vector<float4> triangleData(numberOfTriangles*3*3);
+  std::vector<float4> triangleData(size_t(numberOfTriangles)*3*3);
 
   if(numberOfTriangles == 0)
   {
@@ -260,7 +289,7 @@ std::vector<float4> SKComputeIsosurface::computeIsosurfaceGPUImplementation(int3
     clSetKernelArg(_traverseHPKernel[powerOfTwo], static_cast<cl_uint>(images.size()), sizeof(cl_mem), &rawData);
 
     size_t i = images.size() + 1;
-    cl_mem  VBOBuffer = clCreateBuffer(_clContext, CL_MEM_READ_WRITE, triangleData.size()*sizeof(cl_float4), nullptr, &err);
+    cl_mem  VBOBuffer = handles.keep(clCreateBuffer(_clContext, CL_MEM_READ_WRITE, triangleData.size()*sizeof(cl_float4), nullptr, &err));
     if (err != CL_SUCCESS) {throw std::runtime_error("OpenCL clCreateBuffer failed at " __FILE__ ":" STRINGIZE(__LINE__));}
     clSetKernelArg(_traverseHPKernel[powerOfTwo], static_cast<cl_uint>(i), sizeof(cl_mem), &VBOBuffer);
     clSetKernelArg(_traverseHPKernel[powerOfTwo], static_cast<cl_uint>(i+1), sizeof(cl_int4), &clDimensions);
@@ -277,20 +306,6 @@ std::vector<float4> SKComputeIsosurface::computeIsosurfaceGPUImplementation(int3
     if (err != CL_SUCCESS) {throw std::runtime_error("OpenCL clEnqueueReadBuffer failed at " __FILE__ ":" STRINGIZE(__LINE__));}
 
     clFinish(_clCommandQueue);
-
-    clReleaseMemObject(VBOBuffer);
-  }
-
-  clReleaseMemObject(rawData);
-
-  for(cl_mem &image: images)
-  {
-    clReleaseMemObject(image);
-  }
-
-  for(cl_mem &buffer:  buffers)
-  {
-    clReleaseMemObject(buffer);
   }
 
   return triangleData;

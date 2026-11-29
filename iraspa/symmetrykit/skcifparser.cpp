@@ -47,6 +47,15 @@ void SKCIFParser::startParsing() noexcept(false)
     _previousScanLocation = _scanner.scanLocation();
     if (_scanner.scanUpToCharacters(CharacterSet::whitespaceAndNewlineCharacterSet(), tempString))
     {
+      // a value that is not read (a text field or a quoted string left over after a tag or a loop) is skipped whole:
+      // its words ('loop_', '_cell_length_a' in a comment) are no keywords
+      if (tempString.startsWith(QChar(';')) || tempString.startsWith(QChar('\'')) || tempString.startsWith(QChar('"')))
+      {
+        _scanner.setScanLocation(_previousScanLocation);
+        parseValue();
+        continue;
+      }
+
       QString keyword = tempString.toLower();
 
       if (keyword.startsWith(QString("_audit")))
@@ -285,7 +294,10 @@ void SKCIFParser::parseSymmetry(QString& string)
   }
 
   // prefer setting spacegroup based on Hall-symbol
+  // the IUCr core dictionary names it '_space_group_name_Hall' (CIF1) and '_space_group.name_Hall' (CIF2 / DDLm);
+  // '_symmetry_space_group_name_Hall' is the older, deprecated name
   if((string == QString("_space_group_name_Hall").toLower()) ||
+     (string == QString("_space_group.name_Hall").toLower()) ||
      (string == QString("_symmetry_space_group_name_Hall").toLower()) ||
      (string == QString("_symmetry.space_group_name_Hall").toLower()))
   {
@@ -302,11 +314,16 @@ void SKCIFParser::parseSymmetry(QString& string)
   }
 
   if((string == QString("_space_group_name_H-M_alt").toLower()) ||
+     (string == QString("_space_group.name_H-M_alt").toLower()) ||
      (string == QString("_symmetry_space_group_name_H-M").toLower()) ||
      (string == QString("_symmetry.space_group_name_h-m").toLower()) ||
      (string == QString("_symmetry.pdbx_full_space_group_name_H-M").toLower()))
   {
     std::optional<QString> possibleString = scanString();
+    if(possibleString && *possibleString != QString("?"))
+    {
+      _spaceGroupHMSymbol = *possibleString;
+    }
     if(_spaceGroupFound != SpaceGroupStatus::HallSymbolFound && possibleString && *possibleString != QString("?"))
     {
       if(std::optional<int> hall = SKSpaceGroup::HallNumberFromHMString(*possibleString))
@@ -320,6 +337,7 @@ void SKCIFParser::parseSymmetry(QString& string)
   }
 
   if((string == QString("_space_group_IT_number").toLower()) ||
+     (string == QString("_space_group.IT_number").toLower()) ||
      (string == QString("_symmetry_Int_Tables_number").toLower()) ||
      (string == QString("_symmetry.Int_Tables_number").toLower()))
   {
@@ -369,14 +387,64 @@ void SKCIFParser::resolveSpaceGroupFromCIFSymmetryOperations()
   }
   _cifSymmetryOperations = *parsed;
 
-  std::optional<int> declaredHallNumber = (_spaceGroupFound == SpaceGroupStatus::HallSymbolFound) ? _spaceGroupHallNumber : std::nullopt;
+  // A Hall symbol names one setting and nothing else, so it is already the answer. A Hermann-Mauguin symbol is
+  // not: forty of them cover more than one setting, mostly the pairs that differ only in where the origin sits.
+  // Those are settled below, from the operations the file lists.
+  if(_spaceGroupFound == SpaceGroupStatus::HallSymbolFound && _spaceGroupHallNumber)
+  {
+    _spaceGroupFound = SpaceGroupStatus::CIFSymmetryOperationsFound;
+    return;
+  }
+
+  // The setting whose operations are exactly the listed ones: among the settings of the declared group first, then
+  // among all settings (a file may name one group and list the operations of another setting or group).
   std::optional<QString> declaredHMSymbol = std::nullopt;
-  if((_spaceGroupFound == SpaceGroupStatus::HMSymbolFound || _spaceGroupFound == SpaceGroupStatus::HallSymbolFound) && _spaceGroupHallNumber)
+  if(_spaceGroupFound == SpaceGroupStatus::HMSymbolFound && _spaceGroupHallNumber)
   {
     declaredHMSymbol = SKSpaceGroup(*_spaceGroupHallNumber).spaceGroupSetting().HMString();
   }
-  const std::vector<int> candidates = SKSpaceGroup::candidateHallNumbers(_spaceGroupITNumber, declaredHallNumber, declaredHMSymbol);
-  if(std::optional<int> identifiedHallNumber = SKSpaceGroup::identifyHallNumber(_cifSymmetryOperations, candidates))
+  const std::vector<int> candidates = SKSpaceGroup::candidateHallNumbers(_spaceGroupITNumber, std::nullopt, declaredHMSymbol);
+  std::optional<int> identifiedHallNumber = SKSpaceGroup::identifyHallNumber(_cifSymmetryOperations, candidates);
+  if(!identifiedHallNumber)
+  {
+    identifiedHallNumber = SKSpaceGroup::identifyHallNumber(_cifSymmetryOperations, SKSpaceGroup::candidateHallNumbers(0));
+  }
+
+  if(!identifiedHallNumber)
+  {
+    // Otherwise fall back on identifying the group, which tolerates a change of basis and an origin shift and so
+    // still says something useful about a file whose operations match no tabulated setting exactly.
+    std::vector<SKSeitzMatrix> operations{};
+    operations.reserve(_cifSymmetryOperationStrings.size());
+    for(const QString &symmetryOperationString: _cifSymmetryOperationStrings)
+    {
+      if(const std::optional<SKSeitzMatrix> operation = SKSpaceGroup::parseCifSymmetryOperation(symmetryOperationString))
+      {
+        operations.push_back(*operation);
+      }
+    }
+
+    // the centring of the setting named by the file, from the Hall or Hermann-Mauguin symbol (a setting found by
+    // the latter knows its own centring, which also covers the rhombohedral axes and H-prefixed spellings)
+    Centring centering = Centring::primitive;
+    if(_spaceGroupHallNumber)
+    {
+      centering = SKSpaceGroup(*_spaceGroupHallNumber).spaceGroupSetting().centring();
+    }
+    else if(!_spaceGroupHMSymbol.isEmpty())
+    {
+      centering = SKSpaceGroup::centringFromHMString(_spaceGroupHMSymbol);
+    }
+
+    if(!operations.empty() && _a > 1e-6 && _b > 1e-6 && _c > 1e-6)
+    {
+      const double3x3 lattice = SKSymmetryCell(_a, _b, _c, _alpha, _beta, _gamma).unitCell();
+      const std::optional<int> internationalNumber = (_spaceGroupITNumber >= 1 && _spaceGroupITNumber <= 230) ? std::make_optional(_spaceGroupITNumber) : std::nullopt;
+      identifiedHallNumber = SKSpaceGroup::HallNumberFromSymmetryOperations(operations, lattice, centering, internationalNumber);
+    }
+  }
+
+  if(identifiedHallNumber)
   {
     _spaceGroupHallNumber = *identifiedHallNumber;
   }
@@ -440,8 +508,9 @@ std::optional<QString> SKCIFParser::parseValue()
   const QString::const_iterator previousScanLocation = location;
   const QChar first = *location;
 
-  // CIF text field: a semicolon at the start of a line
-  if(first == QChar(';'))
+  // CIF text field: a semicolon as the first character of a line (a ';' elsewhere starts an ordinary value)
+  const bool atStartOfLine = location == _content.constBegin() || *(location - 1) == QChar('\n') || *(location - 1) == QChar('\r');
+  if(first == QChar(';') && atStartOfLine)
   {
     ++location;
     QStringList lines{};
@@ -468,28 +537,25 @@ std::optional<QString> SKCIFParser::parseValue()
     return lines.join(QChar('\n'));
   }
 
-  // single- or double-quoted char strings (CIF allows '' / "" escapes)
+  // A CIF 1.1 quoted string: it opens with a ' or " that starts a word and closes at the same quote followed by
+  // whitespace or the end of the file (so 'a dog's life' is one value, and the atom name "O5'" keeps its prime); it
+  // does not run past the end of its line. (It used to close at the first quote, a doubled quote read as an escape.)
   if(first == QChar('\'') || first == QChar('"'))
   {
     const QChar quote = first;
     ++location;
     QString content;
-    while(location != end)
+    while(location != end && *location != QChar('\n') && *location != QChar('\r'))
     {
-      const QChar character = *location;
-      ++location;
-      if(character == quote)
+      if(*location == quote && ((location + 1) == end || (location + 1)->isSpace()))
       {
-        if(location != end && *location == quote)
-        {
-          content.append(quote);
-          ++location;
-          continue;
-        }
-        break;
+        _scanner.setScanLocation(location + 1);
+        return content;
       }
-      content.append(character);
+      content.append(*location);
+      ++location;
     }
+    // unterminated on its line: the rest of the line, without the opening quote
     _scanner.setScanLocation(location);
     return content;
   }
@@ -502,8 +568,10 @@ std::optional<QString> SKCIFParser::parseValue()
   }
 
   const QString keyword = token.toLower();
+  // a tag, or a keyword that ends the loop: the next loop_, a data block, a save frame, or the STAR stop_ and global_
   if(keyword.startsWith(QString("_")) || keyword.startsWith(QString("loop_")) ||
-     keyword.startsWith(QString("data_")) || keyword.startsWith(QString("save_")))
+     keyword.startsWith(QString("data_")) || keyword.startsWith(QString("save_")) ||
+     keyword.startsWith(QString("stop_")) || keyword.startsWith(QString("global_")))
   {
     _scanner.setScanLocation(previousScanLocation);
     return std::nullopt;
@@ -569,6 +637,11 @@ void SKCIFParser::parseLoop(QString& string)
       {
         appendAtomSite(dictionary, *chemicalSymbol);
       }
+      else if (const std::optional<QString> labelSymbol = chemicalElementFromSiteLabel(dictionaryValue(dictionary, {QString("_atom_site_label"), QString("_atom_site.label")})))
+      {
+        // an atom row has a type symbol or a site label (CSD, ICSD and RASPA2 files often give the label only)
+        appendAtomSite(dictionary, *labelSymbol);
+      }
       else if (const std::optional<QString> monId = dictionaryValue(dictionary, {QString("_entity_poly_seq.mon_id")}))
       {
         recordEntityPolySeq(dictionary, *monId);
@@ -600,6 +673,18 @@ void SKCIFParser::parseLoop(QString& string)
 
 void SKCIFParser::appendAtomSite(const std::map<QString,QString> &dictionary, const QString &chemicalSymbol)
 {
+  // An atom row has coordinates, fractional or Cartesian. A loop that names the sites without them (another table
+  // keyed by the site label) added an atom at the origin for every row.
+  {
+    const bool cartesianRow = parseCIFDouble(dictionaryValue(dictionary, {QString("_atom_site.cartn_x"), QString("_atom_site_cartn_x")})) &&
+                              parseCIFDouble(dictionaryValue(dictionary, {QString("_atom_site.cartn_y"), QString("_atom_site_cartn_y")})) &&
+                              parseCIFDouble(dictionaryValue(dictionary, {QString("_atom_site.cartn_z"), QString("_atom_site_cartn_z")}));
+    const bool fractionalRow = parseCIFDouble(dictionaryValue(dictionary, {QString("_atom_site.fract_x"), QString("_atom_site_fract_x")})) &&
+                               parseCIFDouble(dictionaryValue(dictionary, {QString("_atom_site.fract_y"), QString("_atom_site_fract_y")})) &&
+                               parseCIFDouble(dictionaryValue(dictionary, {QString("_atom_site.fract_z"), QString("_atom_site_fract_z")}));
+    if(!cartesianRow && !fractionalRow) return;
+  }
+
   _numberOfAtoms += 1;
 
   // Element 0 stands for 'not identified yet': the residue dictionary below
@@ -985,13 +1070,39 @@ std::optional<QString> SKCIFParser::normalizedChemicalElement(const std::optiona
   return chemicalElement;
 }
 
+// The element of a site that has a label only: the first two letters, or else the first letter, in front of the
+// first digit or sign (Zn1, O12, Si1A, Na+, OW1), when that is an element.
+std::optional<QString> SKCIFParser::chemicalElementFromSiteLabel(const std::optional<QString> &label)
+{
+  if(!label) return std::nullopt;
+
+  QString letters;
+  for(const QChar character : label->trimmed())
+  {
+    if(!character.isLetter()) break;
+    letters.append(character);
+  }
+
+  // as written: a label is not normalised in case, CO1 must not turn into cobalt (it is a carbon)
+  for(qsizetype length = std::min<qsizetype>(2, letters.size()); length >= 1; --length)
+  {
+    const QString chemicalElement = letters.left(length);
+    if(PredefinedElements::atomicNumberData.find(chemicalElement) != PredefinedElements::atomicNumberData.end())
+    {
+      return chemicalElement;
+    }
+  }
+  return std::nullopt;
+}
+
 std::optional<double> SKCIFParser::parseCIFDouble(const std::optional<QString> &string)
 {
   if(!string || string->isEmpty()) return std::nullopt;
 
   bool success = false;
   const double value = string->split('(').at(0).trimmed().toDouble(&success);
-  if(!success) return std::nullopt;
+  // a number, not "nan" or "inf", which the conversion takes
+  if(!success || !std::isfinite(value)) return std::nullopt;
   return value;
 }
 
@@ -1037,7 +1148,9 @@ double SKCIFParser::scanDouble()
   if (_scanner.scanUpToCharacters(CharacterSet::whitespaceAndNewlineCharacterSet(),tempString))
   {
     bool success = false;
-    return tempString.split('(').at(0).toDouble(&success);
+    const double value = tempString.split('(').at(0).toDouble(&success);
+    // a number, not "nan" or "inf", which the conversion takes: as a cell length or angle they went on into the cell
+    return (success && std::isfinite(value)) ? value : 0.0;
   }
   return 0.0;
 }
@@ -1047,6 +1160,27 @@ std::optional<QString> SKCIFParser::scanString()
   QString tempString;
   if (_scanner.scanUpToCharacters(CharacterSet::newlineCharacterSet(),tempString))
   {
+    // a '#' that starts a word outside quotes begins a comment, which is no part of the value ('P 1  # triclinic')
+    QChar quote = QChar('\0');
+    for (qsizetype i = 0; i < tempString.size(); ++i)
+    {
+      const QChar character = tempString[i];
+      if (quote != QChar('\0'))
+      {
+        if (character == quote) quote = QChar('\0');
+      }
+      else if (character == QChar('\'') || character == QChar('"'))
+      {
+        quote = character;
+      }
+      else if (character == QChar('#') && (i == 0 || tempString[i - 1].isSpace()))
+      {
+        tempString.truncate(i);
+        break;
+      }
+    }
+    while (!tempString.isEmpty() && tempString.back().isSpace()) tempString.chop(1);
+    if (tempString.isEmpty()) return std::nullopt;
     return tempString;
   }
 

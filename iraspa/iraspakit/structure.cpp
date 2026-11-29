@@ -2461,20 +2461,26 @@ void Structure::addToAtomSelection(std::set<int>& atomIds)
 
 void Structure::setStructureNitrogenSurfaceArea(double value)
 {
-  _structureGravimetricNitrogenSurfaceArea = value * Constants::AvogadroConstantPerAngstromSquared / _structureMass;
-  _structureVolumetricNitrogenSurfaceArea = value * 1e4 / cell()->volume();
+  // (a structure without mass or volume has no area per gram or per volume: nought, not a division by nought)
+  const double volume = cell() ? std::abs(cell()->volume()) : 0.0;
+  _structureGravimetricNitrogenSurfaceArea = _structureMass > 0.0 ? value * Constants::AvogadroConstantPerAngstromSquared / _structureMass : 0.0;
+  _structureVolumetricNitrogenSurfaceArea = volume > 0.0 ? value * 1e4 / volume : 0.0;
 }
 
 void Structure::setStructureWellSurfaceArea(double value)
 {
-  _structureGravimetricWellSurfaceArea = value * Constants::AvogadroConstantPerAngstromSquared / _structureMass;
-  _structureVolumetricWellSurfaceArea = value * 1e4 / cell()->volume();
+  // (a structure without mass or volume has no area per gram or per volume: nought, not a division by nought)
+  const double volume = cell() ? std::abs(cell()->volume()) : 0.0;
+  _structureGravimetricWellSurfaceArea = _structureMass > 0.0 ? value * Constants::AvogadroConstantPerAngstromSquared / _structureMass : 0.0;
+  _structureVolumetricWellSurfaceArea = volume > 0.0 ? value * 1e4 / volume : 0.0;
 }
 
 void Structure::setStructureGeometricSurfaceArea(double value)
 {
-  _structureGravimetricGeometricSurfaceArea = value * Constants::AvogadroConstantPerAngstromSquared / _structureMass;
-  _structureVolumetricGeometricSurfaceArea = value * 1e4 / cell()->volume();
+  // (a structure without mass or volume has no area per gram or per volume: nought, not a division by nought)
+  const double volume = cell() ? std::abs(cell()->volume()) : 0.0;
+  _structureGravimetricGeometricSurfaceArea = _structureMass > 0.0 ? value * Constants::AvogadroConstantPerAngstromSquared / _structureMass : 0.0;
+  _structureVolumetricGeometricSurfaceArea = volume > 0.0 ? value * 1e4 / volume : 0.0;
 }
 
 void Structure::setStructureVanDerWaalsGeometricSurfaceArea(double value)

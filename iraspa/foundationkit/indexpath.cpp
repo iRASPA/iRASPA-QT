@@ -67,7 +67,8 @@ void IndexPath::increaseValueAtLastIndex()
 
 void IndexPath::decreaseValueAtLastIndex()
 {
-  if (!_path.empty())
+  // an index of zero stays zero: the subtraction would wrap to the largest size_t
+  if (!_path.empty() && _path.back() > 0)
   {
     _path.back() -= 1;
   }
@@ -183,7 +184,7 @@ bool IndexPath::operator==( const IndexPath& otherObject ) const
   {
     return false;
   }
-  return false;
+  return true;
 }
 
 QDebug operator<<(QDebug debug, const IndexPath &c)

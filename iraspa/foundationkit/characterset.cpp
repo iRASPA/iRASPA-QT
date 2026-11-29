@@ -32,10 +32,14 @@ CharacterSet::CharacterSet(QByteArray chars)
 }
 
 // \x0A   \n    Linefeed (LF)
-// \x0B   \e    Escape (ESC)
+// \x0B   \v    Vertical tab (VT)
 // \x0C   \f    Formfeed (FF)
 // \x0D   \r    Carriage return (CR)
-// \x85   …
+//
+// The Latin-1 bytes NEL (\x85) and NBSP (\xA0) are not part of the sets: as single bytes they are no valid UTF-8,
+// and were decoded to the replacement character U+FFFD, so that every undecodable byte of a file (the 0xC5 of a
+// Latin-1 'Å') was read as a newline. The whitespace-and-newline set was also cut off at eight of its ten bytes,
+// which lost it its tab.
 
 CharacterSet CharacterSet::newlineCharacter()
 {
@@ -44,16 +48,17 @@ CharacterSet CharacterSet::newlineCharacter()
 
 CharacterSet CharacterSet::newlineCharacterSet()
 {
-  return CharacterSet(QByteArray("\x0A\x0B\x0C\x0D\x85",5));
+  return CharacterSet(QByteArray("\x0A\x0B\x0C\x0D",4));
 }
 
 CharacterSet CharacterSet::whitespaceAndNewlineCharacterSet()
 {
-  return CharacterSet(QByteArray("\x0A\x0B\x0C\x0D\x85\x0D\x85\x20\x09\xA0",8));
+  // the newline set and the whitespace set together
+  return CharacterSet(QByteArray("\x0A\x0B\x0C\x0D\x20\x09",6));
 }
 
 
 CharacterSet CharacterSet::whitespaceCharacterSet()
 {
-  return CharacterSet(QByteArray("\x20\x09\xA0",3));
+  return CharacterSet(QByteArray("\x20\x09",2));
 }

@@ -49,12 +49,16 @@ SKAsymmetricAtom::SKAsymmetricAtom()
 
 SKAsymmetricAtom::SKAsymmetricAtom(QString displayName, int elementIdentifier): _displayName(displayName), _elementIdentifier(elementIdentifier)
 {
-  _uniqueForceFieldName = PredefinedElements::predefinedElements[elementIdentifier]._chemicalSymbol;
+  // an identifier past the table of elements has no symbol to read (it was read past the end of the table)
+  if (_elementIdentifier < 0 || _elementIdentifier >= qint64(PredefinedElements::predefinedElements.size())) _elementIdentifier = 0;
+  _uniqueForceFieldName = PredefinedElements::predefinedElements[_elementIdentifier]._chemicalSymbol;
 }
 
 SKAsymmetricAtom::SKAsymmetricAtom(QString displayName, int elementIdentifier, double occupancy): _displayName(displayName), _elementIdentifier(elementIdentifier), _occupancy(occupancy)
 {
-  _uniqueForceFieldName = PredefinedElements::predefinedElements[elementIdentifier]._chemicalSymbol;
+  // an identifier past the table of elements has no symbol to read (it was read past the end of the table)
+  if (_elementIdentifier < 0 || _elementIdentifier >= qint64(PredefinedElements::predefinedElements.size())) _elementIdentifier = 0;
+  _uniqueForceFieldName = PredefinedElements::predefinedElements[_elementIdentifier]._chemicalSymbol;
 }
 
 SKAsymmetricAtom::SKAsymmetricAtom(const SKAsymmetricAtom &asymmetricAtom)
@@ -73,6 +77,8 @@ SKAsymmetricAtom::SKAsymmetricAtom(const SKAsymmetricAtom &asymmetricAtom)
   _bondDistanceCriteria = asymmetricAtom._bondDistanceCriteria;
   _potentialParameters = asymmetricAtom._potentialParameters;
   _tag = asymmetricAtom._tag;
+  _symmetryType = asymmetricAtom._symmetryType;
+  _displacement = asymmetricAtom._displacement;
   _isFixed = asymmetricAtom._isFixed;
   _isVisible = asymmetricAtom._isVisible;
   _isVisibleEnabled = asymmetricAtom._isVisibleEnabled;

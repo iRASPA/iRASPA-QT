@@ -20,53 +20,19 @@
  ********************************************************************************************************************/
 
 #include "skcifsymmetryoperationparser.h"
+#include "skspacegroup.h"
 #include <cmath>
 
+// The operation as SKSpaceGroup::parseCifSymmetryOperation reads it (terms joined by signs, integer, fractional
+// or decimal translations, a rotation part of determinant +-1), with its translation rounded to 24ths of the cell.
 std::optional<SKSeitzIntegerMatrix> SKCIFSymmetryOperationParser::parse(const QString &xyz)
 {
-  QString trimmed = xyz.trimmed();
-  while (!trimmed.isEmpty() && (trimmed.front() == '\'' || trimmed.front() == '"' || trimmed.front().isSpace()))
-  {
-    trimmed.remove(0, 1);
-  }
-  while (!trimmed.isEmpty() && (trimmed.back() == '\'' || trimmed.back() == '"' || trimmed.back().isSpace()))
-  {
-    trimmed.chop(1);
-  }
-
-  #if (QT_VERSION < QT_VERSION_CHECK(5, 14, 0))
-  QStringList components = trimmed.split(',', QString::KeepEmptyParts);
-  #else
-  QStringList components = trimmed.split(',', Qt::KeepEmptyParts);
-  #endif
-
-  if (components.size() != 3)
+  const std::optional<SKSeitzMatrix> operation = SKSpaceGroup::parseCifSymmetryOperation(xyz);
+  if (!operation)
   {
     return std::nullopt;
   }
-
-  int3 column0(0, 0, 0);
-  int3 column1(0, 0, 0);
-  int3 column2(0, 0, 0);
-  double3 translation(0.0, 0.0, 0.0);
-
-  for (int outputIndex = 0; outputIndex < 3; ++outputIndex)
-  {
-    std::optional<std::pair<int3, double>> parsed = parseComponent(components[outputIndex]);
-    if (!parsed)
-    {
-      return std::nullopt;
-    }
-    const int3 &coefficients = parsed->first;
-    double componentTranslation = parsed->second;
-    column0[outputIndex] = coefficients.x;
-    column1[outputIndex] = coefficients.y;
-    column2[outputIndex] = coefficients.z;
-    translation[outputIndex] = componentTranslation;
-  }
-
-  SKRotationMatrix rotation(column0, column1, column2);
-  return SKSeitzIntegerMatrix(rotation, double3::fract(translation));
+  return SKSeitzIntegerMatrix(operation->rotation, double3::fract(operation->translation));
 }
 
 std::optional<std::vector<SKSeitzIntegerMatrix>> SKCIFSymmetryOperationParser::parseOperations(const std::vector<QString> &xyzStrings)
@@ -83,133 +49,4 @@ std::optional<std::vector<SKSeitzIntegerMatrix>> SKCIFSymmetryOperationParser::p
     operations.push_back(*op);
   }
   return operations;
-}
-
-std::optional<std::pair<int3, double>> SKCIFSymmetryOperationParser::parseComponent(const QString &rawInput)
-{
-  QString input;
-  input.reserve(rawInput.size());
-  for (QChar ch : rawInput)
-  {
-    if (!ch.isSpace())
-    {
-      input.append(ch);
-    }
-  }
-
-  if (input.isEmpty())
-  {
-    return std::nullopt;
-  }
-
-  int3 coefficients(0, 0, 0);
-  double translation = 0.0;
-
-  int index = 0;
-  int end = input.size();
-
-  while (index < end)
-  {
-    double sign = 1.0;
-
-    if (input[index] == '+')
-    {
-      ++index;
-    }
-    else if (input[index] == '-')
-    {
-      sign = -1.0;
-      ++index;
-    }
-
-    bool hasNumber = false;
-    double numerator = 0.0;
-    double denominator = 1.0;
-
-    while (index < end && input[index].isDigit())
-    {
-      hasNumber = true;
-      numerator = numerator * 10.0 + double(input[index].digitValue());
-      ++index;
-    }
-
-    if (index < end && input[index] == '.')
-    {
-      ++index;
-      double fractionFactor = 0.1;
-      bool hasFractionDigits = false;
-      while (index < end && input[index].isDigit())
-      {
-        hasNumber = true;
-        hasFractionDigits = true;
-        numerator += double(input[index].digitValue()) * fractionFactor;
-        fractionFactor *= 0.1;
-        ++index;
-      }
-      if (!hasFractionDigits)
-      {
-        return std::nullopt;
-      }
-    }
-    else if (index < end && input[index] == '/')
-    {
-      ++index;
-      denominator = 0.0;
-      while (index < end && input[index].isDigit())
-      {
-        denominator = denominator * 10.0 + double(input[index].digitValue());
-        ++index;
-      }
-      if (denominator == 0.0)
-      {
-        return std::nullopt;
-      }
-    }
-
-    double value = sign * (hasNumber ? numerator / denominator : 1.0);
-
-    if (index < end)
-    {
-      QChar axis = input[index].toLower();
-      if (axis == 'x' || axis == 'y' || axis == 'z')
-      {
-        if (std::fabs(value) != 1.0)
-        {
-          return std::nullopt;
-        }
-
-        if (axis == 'x')
-        {
-          coefficients.x += int32_t(value);
-        }
-        else if (axis == 'y')
-        {
-          coefficients.y += int32_t(value);
-        }
-        else if (axis == 'z')
-        {
-          coefficients.z += int32_t(value);
-        }
-        ++index;
-      }
-      else if (hasNumber)
-      {
-        translation += value;
-      }
-      else
-      {
-        return std::nullopt;
-      }
-    }
-    else if (hasNumber)
-    {
-      translation += value;
-    }
-    else
-    {
-      return std::nullopt;
-    }
-  }
-
-  return std::make_pair(coefficients, translation);
 }

@@ -91,7 +91,7 @@ double SKBoundingBox::volume()
 {
   double3x3 axes = double3x3(double3(_maximum.x - _minimum.x,0.0,0.0),double3(0.0,_maximum.y - _minimum.y,0.0),double3(0.0,0.0,_maximum.z - _minimum.z));
 
-  return abs(axes.determinant());
+  return std::fabs(axes.determinant());
 }
 
 double SKBoundingBox::shortestEdge()
@@ -110,34 +110,15 @@ double3 SKBoundingBox::aspectRatio()
 {
   double3 edgeLengths = _maximum - _minimum;
   double max = std::max({edgeLengths.x, edgeLengths.y, edgeLengths.z});
+  // a box of no size (a point, or an empty scene) has no shape to compare: (1, 1, 1), not 0 / 0
+  if (!(max > 0.0)) return double3(1.0, 1.0, 1.0);
   return edgeLengths/max;
 }
 
 double SKBoundingBox::boundingSphereRadius()
 {
-  std::array<double3,8> corners = {{
-     double3(_minimum.x, _minimum.y, _minimum.z),
-     double3(_maximum.x, _minimum.y, _minimum.z),
-     double3(_maximum.x, _maximum.y, _minimum.z),
-     double3(_minimum.x, _maximum.y, _minimum.z),
-     double3(_minimum.x, _minimum.y, _maximum.z),
-     double3(_maximum.x, _minimum.y, _maximum.z),
-     double3(_maximum.x, _maximum.y, _maximum.z),
-     double3(_minimum.x, _maximum.y, _maximum.z)
-  }};
-
-  double3 centerOfScene  = _minimum + (_maximum - _minimum) * 0.5;
-  double radius = 0.0;
-  for(double3 corner : corners)
-  {
-    double3 distanceVector = centerOfScene-corner;
-    double cornerRadius = distanceVector.length();
-    if (cornerRadius > radius)
-    {
-      radius = cornerRadius;
-    }
-  }
-  return radius;
+  // every corner of the box is half a diagonal from its centre
+  return 0.5 * (_maximum - _minimum).length();
 }
 
 SKBoundingBox SKBoundingBox::adjustForTransformation(double4x4 transformation)
@@ -244,7 +225,15 @@ SKBoundingBox SKBoundingBox::adjustForTransformation(double4x4 transformation)
     min.z += transformation[2][2] * (this->_maximum.z - centerOfScene.z);
     max.z += transformation[2][2] * (this->_minimum.z - centerOfScene.z);
   }
-  return SKBoundingBox(min + centerOfScene, max + centerOfScene);
+  // the extent about the centre takes the linear part; the centre itself moves with the whole transformation, the
+  // translation of its fourth column included (it was left where it was)
+  const double3 transformedCenter(transformation[0][0] * centerOfScene.x + transformation[1][0] * centerOfScene.y +
+                                      transformation[2][0] * centerOfScene.z + transformation[3][0],
+                                  transformation[0][1] * centerOfScene.x + transformation[1][1] * centerOfScene.y +
+                                      transformation[2][1] * centerOfScene.z + transformation[3][1],
+                                  transformation[0][2] * centerOfScene.x + transformation[1][2] * centerOfScene.y +
+                                      transformation[2][2] * centerOfScene.z + transformation[3][2]);
+  return SKBoundingBox(min + transformedCenter, max + transformedCenter);
 }
 
 SKBoundingBox operator+(const SKBoundingBox left, const SKBoundingBox right)

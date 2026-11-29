@@ -23,12 +23,12 @@
 #include "ring.h"
 #include "double3x3.h"
 
-int3x3::int3x3()
+int3x3::int3x3(): m{}
 {
 
 }
 
-int3x3::int3x3(int value)
+int3x3::int3x3(int value): m{}
 {
   m11 = value;
   m22 = value;

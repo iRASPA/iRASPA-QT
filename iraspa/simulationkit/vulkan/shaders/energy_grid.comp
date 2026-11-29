@@ -41,7 +41,11 @@ layout(push_constant) uniform PushConstants
   int startIndexAtoms;
   int endIndexAtoms;
   int numberOfGridPoints;
+  int lastBatch;
 } pc;
+
+// The ceiling an overlap is held at [K].
+const float ceiling = 10000000.0;
 
 void main()
 {
@@ -67,16 +71,25 @@ void main()
       dr.z = dot(pc.cellc, t);
       dr.w = 0.0;
 
-      float rr = dot(dr, dr);
-      if (rr < 12.0 * 12.0)
+      // A grid point can lie on an atom's centre, where the pair energy has no value. Held off zero the
+      // separation gives an energy far above the ceiling, which is what the point is worth. A pair with no
+      // strength is skipped outright: its bracket overflows there and nought times that is not a number.
+      float rr = max(dot(dr, dr), 1.0e-6);
+      if (rr < 12.0 * 12.0 && epsilon[iatom] != 0.0)
       {
         float size = sigma[iatom];
         float temp = size * size / rr;
         float rri3 = temp * temp * temp;
-        value += epsilon[iatom] * (rri3 * (rri3 - 1.0));
+        // Each term is held down before it is added, so that none overflows to something a later addition
+        // would turn into a value that is not a number.
+        value += min(epsilon[iatom] * (rri3 * (rri3 - 1.0)), ceiling);
       }
     }
   }
 
-  outputEnergy[igrid] += min(value, 10000000.0);
+  // The atoms come a batch at a time and the field is their sum over all of the batches, so it is the sum
+  // that is held at the ceiling, once, when the last of them is in. Holding each batch down by itself made
+  // the field depend on which atoms happened to share a batch.
+  float total = outputEnergy[igrid] + value;
+  outputEnergy[igrid] = (pc.lastBatch != 0) ? min(total, ceiling) : total;
 }

@@ -26,6 +26,7 @@
 #include <cstring>
 #include <limits>
 #include <stdexcept>
+#include <vector>
 
 #include <QDebug>
 #include <QString>
@@ -44,7 +45,24 @@ struct EnergyPushConstants
   int32_t startIndexAtoms;
   int32_t endIndexAtoms;
   int32_t numberOfGridPoints;
+  int32_t lastBatch;
 };
+
+// The ceiling an overlap is held at [K], the same on the device and on the processor.
+constexpr double kEnergyCeiling = 10000000.0;
+
+// What is made on the device is released on leaving, by a return or a throw (it was released by hand at the
+// end only, and an error on the way left it on the device). Destroying a buffer twice is harmless.
+struct BufferScope
+{
+  SKVulkan &vulkan;
+  std::vector<SKVulkanBuffer *> held;
+  ~BufferScope()
+  {
+    for (SKVulkanBuffer *buffer : held) vulkan.destroyBuffer(*buffer);
+  }
+};
+
 
 VkWriteDescriptorSet storageWrite(VkDescriptorSet set, uint32_t binding, const VkDescriptorBufferInfo *info)
 {
@@ -151,32 +169,58 @@ std::vector<bool> SKComputeEnergyGrid::blockedGridPoints(int3 size, double3x3 un
   int nx = size.x;
   int ny = size.y;
   int nz = size.z;
-  int total = nx * ny * nz;
-  std::vector<bool> blocked(static_cast<std::size_t>(total), false);
+  if (nx <= 0 || ny <= 0 || nz <= 0) return {};
+  // the voxel count is widened before multiplying
+  std::size_t total = static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny) * static_cast<std::size_t>(nz);
+  std::vector<bool> blocked(total, false);
   if (blockingPockets.empty()) return blocked;
+
+  // The widths of the cell perpendicular to its faces: a point within a radius of a centre is no more than
+  // radius / width away from it in fractions, whatever the shape of the cell, which bounds the voxels to look at.
+  double3 crossBC = double3::cross(unitCell[1], unitCell[2]);
+  double3 crossCA = double3::cross(unitCell[2], unitCell[0]);
+  double3 crossAB = double3::cross(unitCell[0], unitCell[1]);
+  double volume = std::abs(double3::dot(unitCell[0], crossBC));
+  if (!(volume > 0.0)) return blocked;
+  double3 widths(volume / crossBC.length(), volume / crossCA.length(), volume / crossAB.length());
 
   for (const auto &pocket : blockingPockets)
   {
     double radius = pocket.w;
-    if (radius <= 0.0) continue;
+    if (!(radius > 0.0)) continue;
     double rSq = radius * radius;
-    double3 pFrac(pocket.x, pocket.y, pocket.z);
+    double3 pFrac(pocket.x - std::floor(pocket.x), pocket.y - std::floor(pocket.y), pocket.z - std::floor(pocket.z));
 
-    for (int iz = 0; iz < nz; ++iz)
+    // Every voxel image within reach of the sphere is visited at its own (unwrapped) position, so the copy of
+    // the sphere that is nearest in Angstrom is the one measured against. Rounding the fractional difference
+    // instead takes the copy nearest in fractions, which in a skewed cell put a point inside a wide sphere
+    // outside it.
+    int cx = int(std::floor(pFrac.x * double(nx)));
+    int cy = int(std::floor(pFrac.y * double(ny)));
+    int cz = int(std::floor(pFrac.z * double(nz)));
+    int dnx = int(std::ceil(radius / widths.x * double(nx))) + 1;
+    int dny = int(std::ceil(radius / widths.y * double(ny))) + 1;
+    int dnz = int(std::ceil(radius / widths.z * double(nz))) + 1;
+
+    for (int dz = -dnz; dz <= dnz; ++dz)
     {
-      double sz = double(iz) / double(nz);
-      for (int iy = 0; iy < ny; ++iy)
+      int izRaw = cz + dz;
+      int iz = ((izRaw % nz) + nz) % nz;
+      double sz = double(izRaw) / double(nz) - pFrac.z;
+      for (int dy = -dny; dy <= dny; ++dy)
       {
-        double sy = double(iy) / double(ny);
-        int baseIdx = (iz * ny + iy) * nx;
-        for (int ix = 0; ix < nx; ++ix)
+        int iyRaw = cy + dy;
+        int iy = ((iyRaw % ny) + ny) % ny;
+        double sy = double(iyRaw) / double(ny) - pFrac.y;
+        std::size_t baseIdx = (static_cast<std::size_t>(iz) * static_cast<std::size_t>(ny) + static_cast<std::size_t>(iy)) * static_cast<std::size_t>(nx);
+        for (int dx = -dnx; dx <= dnx; ++dx)
         {
-          std::size_t idx = static_cast<std::size_t>(baseIdx + ix);
+          int ixRaw = cx + dx;
+          int ix = ((ixRaw % nx) + nx) % nx;
+          std::size_t idx = baseIdx + static_cast<std::size_t>(ix);
           if (blocked[idx]) continue;
-          double sx = double(ix) / double(nx);
-          double3 df(sx - pFrac.x, sy - pFrac.y, sz - pFrac.z);
-          df = df - double3::rint(df);
-          double3 dr = unitCell * df;
+          double sx = double(ixRaw) / double(nx) - pFrac.x;
+          double3 dr = unitCell * double3(sx, sy, sz);
           if (double3::dot(dr, dr) <= rSq)
           {
             blocked[idx] = true;
@@ -233,11 +277,26 @@ std::vector<float> SKComputeEnergyGrid::computeEnergyGridGPUImplementation(int3 
                                                                            std::vector<double2> potentialParameters,
                                                                            double3x3 unitCell, int3 numberOfReplicas)
 {
-  const int numberOfGridPoints = size.x * size.y * size.z;
-  std::vector<float> outputData(static_cast<size_t>(numberOfGridPoints), 0.0f);
-  if (positions.empty() || numberOfGridPoints <= 0)
+  // the voxel count is widened before multiplying; the device kernel indexes the grid with a 32-bit int
+  if (size.x <= 0 || size.y <= 0 || size.z <= 0)
+  {
+    return {};
+  }
+  const size_t numberOfVoxels = static_cast<size_t>(size.x) * static_cast<size_t>(size.y) * static_cast<size_t>(size.z);
+  if (numberOfVoxels > static_cast<size_t>(std::numeric_limits<int32_t>::max()))
+  {
+    throw std::runtime_error("SKComputeEnergyGrid: the grid has more voxels than the device kernel can index");
+  }
+  const int numberOfGridPoints = static_cast<int>(numberOfVoxels);
+  std::vector<float> outputData(numberOfVoxels, 0.0f);
+  // a cell with no atoms in it is a field of nought everywhere
+  if (positions.empty())
   {
     return outputData;
+  }
+  if (potentialParameters.size() < positions.size())
+  {
+    throw std::runtime_error("SKComputeEnergyGrid: fewer potential parameters than positions");
   }
 
   SKVulkan &vulkan = SKVulkan::getInstance();
@@ -311,12 +370,14 @@ std::vector<float> SKComputeEnergyGrid::computeEnergyGridGPUImplementation(int3 
 
   const VkMemoryPropertyFlags hostVisible = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
   const VkBufferUsageFlags storage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-  SKVulkanBuffer posBuffer = vulkan.createBuffer(sizeof(float4) * pos.size(), storage, hostVisible);
-  SKVulkanBuffer gridBuffer = vulkan.createBuffer(sizeof(float4) * gridPositions.size(), storage, hostVisible);
-  SKVulkanBuffer epsilonBuffer = vulkan.createBuffer(sizeof(float) * epsilon.size(), storage, hostVisible);
-  SKVulkanBuffer sigmaBuffer = vulkan.createBuffer(sizeof(float) * sigma.size(), storage, hostVisible);
-  SKVulkanBuffer replicaBuffer = vulkan.createBuffer(sizeof(float4) * replicaVector.size(), storage, hostVisible);
-  SKVulkanBuffer outputBuffer = vulkan.createBuffer(sizeof(float) * outputData.size(), storage, hostVisible);
+  SKVulkanBuffer posBuffer, gridBuffer, epsilonBuffer, sigmaBuffer, replicaBuffer, outputBuffer;
+  BufferScope scope{vulkan, {&posBuffer, &gridBuffer, &epsilonBuffer, &sigmaBuffer, &replicaBuffer, &outputBuffer}};
+  posBuffer = vulkan.createBuffer(sizeof(float4) * pos.size(), storage, hostVisible);
+  gridBuffer = vulkan.createBuffer(sizeof(float4) * gridPositions.size(), storage, hostVisible);
+  epsilonBuffer = vulkan.createBuffer(sizeof(float) * epsilon.size(), storage, hostVisible);
+  sigmaBuffer = vulkan.createBuffer(sizeof(float) * sigma.size(), storage, hostVisible);
+  replicaBuffer = vulkan.createBuffer(sizeof(float4) * replicaVector.size(), storage, hostVisible);
+  outputBuffer = vulkan.createBuffer(sizeof(float) * outputData.size(), storage, hostVisible);
   vulkan.writeBuffer(posBuffer, pos.data(), posBuffer.size);
   vulkan.writeBuffer(gridBuffer, gridPositions.data(), gridBuffer.size);
   vulkan.writeBuffer(epsilonBuffer, epsilon.data(), epsilonBuffer.size);
@@ -352,6 +413,8 @@ std::vector<float> SKComputeEnergyGrid::computeEnergyGridGPUImplementation(int3 
     const size_t numberOfAtomsPerBatch = std::min(kAtomBatchSize, numberOfAtoms - unitsOfWorkDone);
     push.startIndexAtoms = int32_t(unitsOfWorkDone);
     push.endIndexAtoms = int32_t(unitsOfWorkDone + numberOfAtomsPerBatch);
+    // the sum over all batches is held at the ceiling once, when the last batch is in
+    push.lastBatch = (unitsOfWorkDone + kAtomBatchSize >= numberOfAtoms) ? 1 : 0;
     if (!firstBatch)
     {
       SKVulkan::memoryBarrier(commandBuffer, VK_ACCESS_SHADER_WRITE_BIT,
@@ -380,9 +443,15 @@ std::vector<float> SKComputeEnergyGrid::computeEnergyGridCPUImplementation(int3 
                                                                            std::vector<double2> potentialParameters,
                                                                            double3x3 unitCell, int3 numberOfReplicas) noexcept
 {
-  const size_t numberOfAtoms = positions.size();
-  const int temp = size.x * size.y * size.z;
-  std::vector<float> outputData(static_cast<size_t>(temp), 0.0f);
+  if (size.x <= 0 || size.y <= 0 || size.z <= 0)
+  {
+    return {};
+  }
+  // (an atom without parameters is left out rather than read past the end of them)
+  const size_t numberOfAtoms = std::min(positions.size(), potentialParameters.size());
+  // the voxel count is widened before multiplying
+  const size_t numberOfVoxels = static_cast<size_t>(size.x) * static_cast<size_t>(size.y) * static_cast<size_t>(size.z);
+  std::vector<float> outputData(numberOfVoxels, 0.0f);
 
   const double3 correction = double3(1.0 / double(numberOfReplicas.x), 1.0 / double(numberOfReplicas.y),
                                      1.0 / double(numberOfReplicas.z));
@@ -391,7 +460,7 @@ std::vector<float> SKComputeEnergyGrid::computeEnergyGridCPUImplementation(int3 
                                           double(numberOfReplicas.z) * unitCell[2]);
 
   const int totalNumberOfReplicas = numberOfReplicas.x * numberOfReplicas.y * numberOfReplicas.z;
-  std::vector<double3> replicaVector(static_cast<size_t>(totalNumberOfReplicas));
+  std::vector<double3> replicaVector(static_cast<size_t>(std::max(totalNumberOfReplicas, 0)));
   int index = 0;
   for (int i = 0; i < numberOfReplicas.x; ++i)
   {
@@ -422,6 +491,9 @@ std::vector<float> SKComputeEnergyGrid::computeEnergyGridCPUImplementation(int3 
           const double2 currentPotentialParameters = potentialParameters[i];
           const double epsilon = 4.0 * sqrt(currentPotentialParameters.x * probeParameter.x);
           const double sigma = 0.5 * (currentPotentialParameters.y + probeParameter.y);
+          // A pair with no strength has no energy at any separation and is left out, as on the device:
+          // on an atom's centre its bracket overflows and nought times that is not a number.
+          if (epsilon == 0.0) continue;
           for (int j = 0; j < totalNumberOfReplicas; ++j)
           {
             double3 ds = gridPosition - position - replicaVector[static_cast<size_t>(j)];
@@ -429,16 +501,21 @@ std::vector<float> SKComputeEnergyGrid::computeEnergyGridCPUImplementation(int3 
             ds.y -= std::rint(ds.y);
             ds.z -= std::rint(ds.z);
             const double3 dr = replicaCell * ds;
-            const double rr = dr.x * dr.x + dr.y * dr.y + dr.z * dr.z;
+            // A grid point can land on an atom's centre, where the pair energy has no value. The separation
+            // is held off zero so that the sum stays a number; the point is far above the ceiling either way.
+            const double rr = std::max(dr.x * dr.x + dr.y * dr.y + dr.z * dr.z, 1.0e-6);
             if (rr < 12.0 * 12.0)
             {
               const double sigma2rr = sigma * sigma / rr;
               const double rri3 = sigma2rr * sigma2rr * sigma2rr;
-              value += epsilon * (rri3 * (rri3 - 1.0));
+              // Each term is held down before it is added rather than the sum afterwards, so that no term
+              // overflows to something a later addition would turn into a value that is not a number.
+              value += std::min(epsilon * (rri3 * (rri3 - 1.0)), kEnergyCeiling);
             }
           }
         }
-        outputData[static_cast<size_t>(x + y * size.x + z * size.x * size.y)] += float(std::min(value, 10000000.0));
+        outputData[static_cast<size_t>(x) + static_cast<size_t>(size.x) * (static_cast<size_t>(y) + static_cast<size_t>(size.y) * static_cast<size_t>(z))] =
+            float(std::min(value, kEnergyCeiling));
       }
     }
   }

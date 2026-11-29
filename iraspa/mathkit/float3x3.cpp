@@ -35,30 +35,33 @@ float fiszero_limit = 1.0E-20f;
 
 float3x3::float3x3(simd_quatd q)
 {
-   float sqw = q.r*q.r;
-   float sqx = q.ix*q.ix;
-   float sqy = q.iy*q.iy;
-   float sqz = q.iz*q.iz;
+   double sqw = q.r*q.r;
+   double sqx = q.ix*q.ix;
+   double sqy = q.iy*q.iy;
+   double sqz = q.iz*q.iz;
+
+   // the zero quaternion (a default-constructed one) is no rotation: the identity, and not 0 / 0 everywhere
+   if (sqx + sqy + sqz + sqw == 0.0) sqw = 1.0;
 
    // invs (inverse square length) is only required if quaternion is not already normalised
-   float invs = 1 / (sqx + sqy + sqz + sqw);
-   m11 = ( sqx - sqy - sqz + sqw)*invs ; // since sqw + sqx + sqy + sqz =1/invs*invs
-   m22 = (-sqx + sqy - sqz + sqw)*invs ;
-   m33 = (-sqx - sqy + sqz + sqw)*invs ;
+   double invs = 1 / (sqx + sqy + sqz + sqw);
+   m11 = float(( sqx - sqy - sqz + sqw)*invs); // since sqw + sqx + sqy + sqz =1/invs*invs
+   m22 = float((-sqx + sqy - sqz + sqw)*invs);
+   m33 = float((-sqx - sqy + sqz + sqw)*invs);
 
-   float tmp1 = q.ix*q.iy;
-   float tmp2 = q.iz*q.r;
-   m21 = 2.0 * (tmp1 + tmp2)*invs ;
-   m12 = 2.0 * (tmp1 - tmp2)*invs ;
+   double tmp1 = q.ix*q.iy;
+   double tmp2 = q.iz*q.r;
+   m21 = float(2.0 * (tmp1 + tmp2)*invs);
+   m12 = float(2.0 * (tmp1 - tmp2)*invs);
 
    tmp1 = q.ix*q.iz;
    tmp2 = q.iy*q.r;
-   m31 = 2.0 * (tmp1 - tmp2)*invs ;
-   m13 = 2.0 * (tmp1 + tmp2)*invs ;
+   m31 = float(2.0 * (tmp1 - tmp2)*invs);
+   m13 = float(2.0 * (tmp1 + tmp2)*invs);
    tmp1 = q.iy*q.iz;
    tmp2 = q.ix*q.r;
-   m32 = 2.0 * (tmp1 + tmp2)*invs ;
-   m23 = 2.0 * (tmp1 - tmp2)*invs ;
+   m32 = float(2.0 * (tmp1 + tmp2)*invs);
+   m23 = float(2.0 * (tmp1 - tmp2)*invs);
 }
 
 float float3x3::determinant(void)
@@ -83,16 +86,17 @@ float3x3 const float3x3::inverse()
    - m12 * (m21 * m33 - m23 * m31)
    + m13 * (m21 * m32 - m22 * m31);
 
+   const float inverseDeterminant = 1.0f / determinant;
    float3x3 inverse;
-   inverse.m11 = + (m22 * m33 - m32 * m23)/determinant;
-   inverse.m21 = - (m21 * m33 - m31 * m23)/determinant;
-   inverse.m31 = + (m21 * m32 - m31 * m22)/determinant;
-   inverse.m12 = - (m12 * m33 - m32 * m13)/determinant;
-   inverse.m22 = + (m11 * m33 - m31 * m13)/determinant;
-   inverse.m32 = - (m11 * m32 - m31 * m12)/determinant;
-   inverse.m13 = + (m12 * m23 - m22 * m13)/determinant;
-   inverse.m23 = - (m11 * m23 - m21 * m13)/determinant;
-   inverse.m33 = + (m11 * m22 - m21 * m12)/determinant;
+   inverse.m11 = + (m22 * m33 - m32 * m23) * inverseDeterminant;
+   inverse.m21 = - (m21 * m33 - m31 * m23) * inverseDeterminant;
+   inverse.m31 = + (m21 * m32 - m31 * m22) * inverseDeterminant;
+   inverse.m12 = - (m12 * m33 - m32 * m13) * inverseDeterminant;
+   inverse.m22 = + (m11 * m33 - m31 * m13) * inverseDeterminant;
+   inverse.m32 = - (m11 * m32 - m31 * m12) * inverseDeterminant;
+   inverse.m13 = + (m12 * m23 - m22 * m13) * inverseDeterminant;
+   inverse.m23 = - (m11 * m23 - m21 * m13) * inverseDeterminant;
+   inverse.m33 = + (m11 * m22 - m21 * m12) * inverseDeterminant;
 
    return inverse;
 }

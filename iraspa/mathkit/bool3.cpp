@@ -21,11 +21,6 @@
 
 #include "bool3.h"
 
-bool3::bool3()
-{
-
-}
-
 QDataStream &operator<<(QDataStream &stream, const bool3 &v)
 {
   stream << v.x;

@@ -21,24 +21,31 @@
 
 #include "matrix.h"
 
-Matrix::Matrix(int rows, int columns, int initialValue): _rows(rows), _columns(columns), _grid(rows * columns)
+Matrix::Matrix(int rows, int columns, double initialValue): _rows(rows), _columns(columns), _grid(rows * columns, initialValue)
 {
-  std::fill(_grid.begin(), _grid.end(), initialValue);
 }
 
 Matrix operator*(const Matrix &lhs, const Matrix &rhs)
 {
+  // the inner sum reads rhs(k, j) for k below the columns of lhs: past its storage when the shapes do not match
+  if (lhs._columns != rhs._rows)
+  {
+    throw std::invalid_argument("Matrix product: " + std::to_string(lhs._columns) +
+                                " columns of the left factor do not match " + std::to_string(rhs._rows) +
+                                " rows of the right factor");
+  }
   Matrix results = Matrix(lhs._rows, rhs._columns, 0);
+  // i, k, j: the inner loop runs along a row of rhs and the same row of the result at stride one (the sum over k
+  // of every entry is still taken in ascending k, so the values are the ones of the i, j, k order)
   for(int i=0;i<lhs._rows;i++)
   {
-    for(int j=0;j<rhs._columns;j++)
+    for(int k=0;k<lhs.columns();k++)
     {
-      double v = 0;
-      for(int k=0;k<lhs.columns();k++)
+      const double aik = lhs(i,k);
+      for(int j=0;j<rhs._columns;j++)
       {
-        v += lhs(i,k) * rhs(k,j);
+        results(i,j) += aik * rhs(k,j);
       }
-      results(i,j) = v;
     }
   }
   return results;

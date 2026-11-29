@@ -40,12 +40,14 @@ SKIntegerSymmetryOperationSet::SKIntegerSymmetryOperationSet(std::vector<SKSeitz
   this->centring = Centring::primitive;
 }
 
+// A set holds all of its operations already (the setting's version of this decodes the whole group from the
+// database); this returned an empty set
 SKIntegerSymmetryOperationSet SKIntegerSymmetryOperationSet::fullSeitzMatrices()
 {
-  return SKIntegerSymmetryOperationSet();
+  return *this;
 }
 
-std::vector<std::tuple<double3, int, double>>  SKIntegerSymmetryOperationSet::symmetrize(double3x3 lattice, std::vector<std::tuple<double3, int, double>> atoms, double symmetryPrecision = 1e-2)
+std::vector<std::tuple<double3, int, double>>  SKIntegerSymmetryOperationSet::symmetrize(double3x3 lattice, const std::vector<std::tuple<double3, int, double>> &atoms, double symmetryPrecision = 1e-2)
 {
   std::vector<std::tuple<double3, int, double>> symmetrizedAtoms{};
   symmetrizedAtoms.reserve(atoms.size());
@@ -69,17 +71,31 @@ std::vector<std::tuple<double3, int, double>>  SKIntegerSymmetryOperationSet::sy
       }
     }
 
+    // no operation maps the atom onto itself (an empty set: a group holds the identity, which always does), so
+    // there is nothing to average and the atom stays as it is; the division gave NaN coordinates
+    if(count == 0)
+    {
+      symmetrizedAtoms.push_back(atoms[i]);
+      continue;
+    }
+
     double3x3 averagedRotation = double3x3(averageRotation.int3x3) / double(count);
     double3 averagedTranslation = double3(double(averageTranslation.x), double(averageTranslation.y), double(averageTranslation.z)) / double(count);
 
-    std::tuple<double3, int, double> symmetrizedAtom = std::make_tuple(averagedRotation * std::get<0>(atoms[i]) + averagedTranslation, std::get<1>(atoms[i]), std::get<2>(atoms[i]));
+    // wrapped into the cell: an atom at 0.9999 on a site at the origin is averaged to 1.0, outside [0, 1)
+    std::tuple<double3, int, double> symmetrizedAtom = std::make_tuple(double3::fract(averagedRotation * std::get<0>(atoms[i]) + averagedTranslation), std::get<1>(atoms[i]), std::get<2>(atoms[i]));
     symmetrizedAtoms.push_back(symmetrizedAtom);
   }
 
   return symmetrizedAtoms;
 }
 
-std::vector<std::tuple<double3, int, double>> SKIntegerSymmetryOperationSet::asymmetricAtoms(int HallNumber, std::vector<std::tuple<double3, int, double>> &atoms, double3x3 lattice, bool allowPartialOccupancies, double symmetryPrecision = 1e-2)
+std::vector<std::tuple<double3, int, double>> SKIntegerSymmetryOperationSet::asymmetricAtoms(int HallNumber, const std::vector<std::tuple<double3, int, double>> &atoms, double3x3 lattice, bool allowPartialOccupancies, double symmetryPrecision = 1e-2)
+{
+  return asymmetricAtoms(SKSpaceGroup(HallNumber).spaceGroupSetting().asymmetricUnit(), atoms, lattice, allowPartialOccupancies, symmetryPrecision);
+}
+
+std::vector<std::tuple<double3, int, double>> SKIntegerSymmetryOperationSet::asymmetricAtoms(const SKAsymmetricUnit &asymmetricUnit, const std::vector<std::tuple<double3, int, double>> &atoms, double3x3 lattice, [[maybe_unused]] bool allowPartialOccupancies, double symmetryPrecision)
 {
   std::vector<std::tuple<double3,int,double,int>> atomData{};
   std::transform(atoms.begin(), atoms.end(), std::back_inserter(atomData),
@@ -88,73 +104,65 @@ std::vector<std::tuple<double3, int, double>> SKIntegerSymmetryOperationSet::asy
   if(atoms.empty()) return {};
 
   std::vector<std::tuple<double3, int, double>> asymmetricAtoms = {};
-  //std::get<3>(atomData[0]) = 0;
 
-  // loop over all atoms
-  loop: for(size_t i=0;i<atoms.size();i++)
+  // the images of an atom under the operations, the same whichever asymmetric atom they are compared with
+  std::vector<double3> orbit;
+  orbit.reserve(this->operations.size());
+
+  // loop over all atoms. An atom is tagged when it is reached and never before, so the loop runs on from a new
+  // asymmetric atom; it used to start over from the first atom, to skip past all the tagged ones again.
+  for(size_t i=0;i<atoms.size();i++)
   {
-    // skip if already tagged
-    if(std::get<3>(atomData[i]) == -1)
+    orbit.clear();
+    for(const SKSeitzIntegerMatrix& operation: this->operations)
     {
-      // loop over all current asymmetric atoms, and see if one of the symmetry-copies matches with an asymmetric atom
-      for(size_t j=0;j<asymmetricAtoms.size();j++)
+      orbit.push_back(operation.rotation * std::get<0>(atomData[i]) + double3(double(operation.translation.x)/24.0, double(operation.translation.y)/24.0, double(operation.translation.z)/24.0));
+    }
+
+    // loop over all current asymmetric atoms, and see if one of the symmetry-copies matches with an asymmetric atom
+    for(size_t j=0;j<asymmetricAtoms.size();j++)
+    {
+      // an atom is a copy of an asymmetric atom only when the types agree. Partial occupancies let the symmetry
+      // search treat a site shared by several elements as one site, but each element on it still needs its own
+      // representative, or the others vanish from the asymmetric unit
+      if(std::get<1>(atomData[i]) == std::get<1>(asymmetricAtoms[j]))
       {
-        if(std::get<1>(atomData[i]) == std::get<1>(asymmetricAtoms[j]))
+        for(const double3& position: orbit)
         {
-          for(const SKSeitzIntegerMatrix& operation: this->operations)
+          if(SKSymmetryCell::isOverlap(position, std::get<0>(asymmetricAtoms[j]), lattice, symmetryPrecision))
           {
-            double3 position = operation.rotation * std::get<0>(atomData[i]) + double3(double(operation.translation.x)/24.0, double(operation.translation.y)/24.0, double(operation.translation.z)/24.0);
-            if(SKSymmetryCell::isOverlap(position, std::get<0>(asymmetricAtoms[j]), lattice, symmetryPrecision))
-            {
-              // overlap and of the same type: the atom is therefore a copy of the asymmetric atom 'j'
-              std::get<3>(atomData[i]) = j;
-              break;
-            }
+            // overlap and of the same type: the atom is therefore a copy of the asymmetric atom 'j'
+            std::get<3>(atomData[i]) = int(j);
+            break;
           }
         }
       }
+      // tagged: the remaining asymmetric atoms are not to retag it
+      if(std::get<3>(atomData[i]) != -1) break;
+    }
 
-      // not typed yet
-      if(std::get<3>(atomData[i]) == -1)
-      {
-        asymmetricAtoms.push_back(std::make_tuple(std::get<0>(atomData[i]), std::get<1>(atomData[i]), std::get<2>(atomData[i])));
-        std::get<3>(atomData[i]) = asymmetricAtoms.size() - 1;
-        goto loop;
-      }
+    // not typed yet
+    if(std::get<3>(atomData[i]) == -1)
+    {
+      asymmetricAtoms.push_back(std::make_tuple(std::get<0>(atomData[i]), std::get<1>(atomData[i]), std::get<2>(atomData[i])));
+      std::get<3>(atomData[i]) = int(asymmetricAtoms.size() - 1);
     }
   }
 
-
+  // move each representative to the image of its orbit that lies in the asymmetric unit of the setting (the
+  // containment test was repaired: open bounds at 1, images below -1/2)
   for(size_t i=0;i<asymmetricAtoms.size();i++)
   {
-    bool found = false;
     for(const SKSeitzIntegerMatrix& operation: operations)
     {
       double3 position = operation.rotation * std::get<0>(asymmetricAtoms[i]) + double3(double(operation.translation.x)/24.0, double(operation.translation.y)/24.0, double(operation.translation.z)/24.0);
 
-      // if directly inside the asymmetric unit cell, overwrite the position and break
-      if(SKSpaceGroup(HallNumber).spaceGroupSetting().asymmetricUnit().contains(position))
+      // the image inside the unit itself: wrapping it into [0, 1) moved it back out for the units that extend
+      // beyond the cell
+      if(const std::optional<double3> image = asymmetricUnit.imageInside(position))
       {
-        std::get<0>(asymmetricAtoms[i]) = double3::fract(position);
-        found = true;
+        std::get<0>(asymmetricAtoms[i]) = *image;
         break;
-      }
-    }
-
-    // if directly inside the asymmetric unit cell including a small epsilon, overwrite the position and break
-    if(!found)
-    {
-      for(const SKSeitzIntegerMatrix& operation: operations)
-      {
-        double3 position = operation.rotation * std::get<0>(asymmetricAtoms[i]) + double3(double(operation.translation.x)/24.0, double(operation.translation.y)/24.0, double(operation.translation.z)/24.0);
-
-        //let spaceGroupNumber = SKSpacegroup.spaceGroupData[HallNumber].spaceGroupNumber
-        //if SKAsymmetricUnit.isInsideIUCAsymmetricUnitCell(number: spaceGroupNumber, point: position, precision: symmetryPrecision)
-        if(SKSpaceGroup(HallNumber).spaceGroupSetting().asymmetricUnit().contains(position))
-        {
-          std::get<0>(asymmetricAtoms[i]) = double3::fract(position);
-          break;
-        }
       }
     }
   }

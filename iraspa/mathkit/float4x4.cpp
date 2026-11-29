@@ -88,8 +88,8 @@ float4x4 const float4x4::transpose(void)
 
   res.m11=m11; res.m12=m21; res.m13=m31; res.m14=m41;
   res.m21=m12; res.m22=m22; res.m23=m32; res.m24=m42;
-  res.m31=m13; res.m32=m32; res.m33=m33; res.m34=m43;
-  res.m41=m14; res.m42=m42; res.m43=m34; res.m44=m44;
+  res.m31=m13; res.m32=m23; res.m33=m33; res.m34=m43;
+  res.m41=m14; res.m42=m24; res.m43=m34; res.m44=m44;
 
   return res;
 }
@@ -256,34 +256,37 @@ float4x4 float4x4::AffinityMatrixToTransformationAroundArbitraryPoint(float4x4 m
 float4x4 float4x4::Rotationfloat4x4FromQuaternion(simd_quatd q)
 {
   float4x4 m;
-  float sqw = q.r*q.r;
-  float sqx = q.ix*q.ix;
-  float sqy = q.iy*q.iy;
-  float sqz = q.iz*q.iz;
+  double sqw = q.r*q.r;
+  double sqx = q.ix*q.ix;
+  double sqy = q.iy*q.iy;
+  double sqz = q.iz*q.iz;
+
+  // the zero quaternion (a default-constructed one) is no rotation: the identity, and not 0 / 0 everywhere
+  if (sqx + sqy + sqz + sqw == 0.0) sqw = 1.0;
 
   // invs (inverse square length) is only required if quaternion is not already normalised
-  float invs = 1 / (sqx + sqy + sqz + sqw);
-  m.m11 = ( sqx - sqy - sqz + sqw)*invs ; // since sqw + sqx + sqy + sqz =1/invs*invs
-  m.m22 = (-sqx + sqy - sqz + sqw)*invs ;
-  m.m33 = (-sqx - sqy + sqz + sqw)*invs ;
+  double invs = 1 / (sqx + sqy + sqz + sqw);
+  m.m11 = float(( sqx - sqy - sqz + sqw)*invs); // since sqw + sqx + sqy + sqz =1/invs*invs
+  m.m22 = float((-sqx + sqy - sqz + sqw)*invs);
+  m.m33 = float((-sqx - sqy + sqz + sqw)*invs);
   m.m44 = 1.0;
 
-  float tmp1 = q.ix*q.iy;
-  float tmp2 = q.iz*q.r;
-  m.m21 = 2.0 * (tmp1 + tmp2)*invs ;
-  m.m12 = 2.0 * (tmp1 - tmp2)*invs ;
+  double tmp1 = q.ix*q.iy;
+  double tmp2 = q.iz*q.r;
+  m.m21 = float(2.0 * (tmp1 + tmp2)*invs);
+  m.m12 = float(2.0 * (tmp1 - tmp2)*invs);
   m.m14=m.m41=0.0;
 
   tmp1 = q.ix*q.iz;
   tmp2 = q.iy*q.r;
-  m.m31 = 2.0 * (tmp1 - tmp2)*invs ;
-  m.m13 = 2.0 * (tmp1 + tmp2)*invs ;
+  m.m31 = float(2.0 * (tmp1 - tmp2)*invs);
+  m.m13 = float(2.0 * (tmp1 + tmp2)*invs);
   m.m24=m.m42=0.0;
 
   tmp1 = q.iy*q.iz;
   tmp2 = q.ix*q.r;
-  m.m32 = 2.0 * (tmp1 + tmp2)*invs ;
-  m.m23 = 2.0 * (tmp1 - tmp2)*invs ;
+  m.m32 = float(2.0 * (tmp1 + tmp2)*invs);
+  m.m23 = float(2.0 * (tmp1 - tmp2)*invs);
   m.m34=m.m43=0.0;
 
   return m;
@@ -293,10 +296,9 @@ float4x4 float4x4::Rotationfloat4x4FromQuaternion(simd_quatd q)
 
 std::ostream& operator<<(std::ostream& stream, const float4x4& v) // output
 {
-  stream << v.m11 <<  v.m21 << v.m31 << v.m41;
-  stream << v.m12 <<  v.m22 << v.m32 << v.m42;
-  stream << v.m13 <<  v.m23 << v.m33 << v.m43;
-  stream << v.m14 <<  v.m24 << v.m34 << v.m44;
+  stream << v.m11 << "," << v.m21 << "," << v.m31 << "," << v.m41 << "," << v.m12 << "," << v.m22 << "," << v.m32 << ","
+         << v.m42 << "," << v.m13 << "," << v.m23 << "," << v.m33 << "," << v.m43 << "," << v.m14 << "," << v.m24 << ","
+         << v.m34 << "," << v.m44;
   return stream;
 }
 

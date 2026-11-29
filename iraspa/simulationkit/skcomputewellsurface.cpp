@@ -36,29 +36,85 @@ constexpr double twoToOneSixth = 1.122462048309373;
 
 double smoothstep(double edge0, double edge1, double x)
 {
+  if (edge1 <= edge0) return x >= edge1 ? 1.0 : 0.0;
   double t = std::clamp((x - edge0) / (edge1 - edge0), 0.0, 1.0);
   return t * t * (3.0 - 2.0 * t);
 }
 
+// The unit cell the blocking pockets repeat with, taken from the replica cell the atoms are summed in.
+struct PocketCell
+{
+  double3x3 cell;
+  bool skewed{false};
+
+  PocketCell(const double3x3 &replicaCell, const double3 &replicaCorrection)
+      : cell(replicaCorrection.x * replicaCell[0], replicaCorrection.y * replicaCell[1], replicaCorrection.z * replicaCell[2])
+  {
+    double ab = double3::dot(cell[0], cell[1]);
+    double ac = double3::dot(cell[0], cell[2]);
+    double bc = double3::dot(cell[1], cell[2]);
+    double scale = std::max({double3::dot(cell[0], cell[0]), double3::dot(cell[1], cell[1]), double3::dot(cell[2], cell[2])});
+    skewed = std::max({std::abs(ab), std::abs(ac), std::abs(bc)}) > 1.0e-12 * scale;
+  }
+
+  // The nearest periodic copy in Cartesian terms. Rounding the fractional difference gives the image nearest
+  // in fractions, which in a skewed cell is not always the one nearest in Angstrom: there the neighbouring
+  // images are looked at as well (raspa3: blockingSphereDistance takes the shortest image of the cell).
+  double3 nearestImage(double3 df) const
+  {
+    df.x -= std::rint(df.x);
+    df.y -= std::rint(df.y);
+    df.z -= std::rint(df.z);
+    double3 best = cell * df;
+    if (!skewed) return best;
+    double bestSquared = double3::dot(best, best);
+    for (int i = -1; i <= 1; ++i)
+    {
+      for (int j = -1; j <= 1; ++j)
+      {
+        for (int k = -1; k <= 1; ++k)
+        {
+          if (i == 0 && j == 0 && k == 0) continue;
+          double3 candidate = cell * (df + double3(double(i), double(j), double(k)));
+          double candidateSquared = double3::dot(candidate, candidate);
+          if (candidateSquared < bestSquared)
+          {
+            bestSquared = candidateSquared;
+            best = candidate;
+          }
+        }
+      }
+    }
+    return best;
+  }
+};
+
+// The signed distance from a point (in fractions of the replica cell) to the nearest blocking sphere surface,
+// negative inside one. A pocket repeats with the unit cell, not with the replica cell: the difference is taken
+// in unit-cell fractions and reduced there, so that a pocket on a face of the unit cell is also found from the
+// other side when more than one replica is in use.
 double blockingPocketDistance(const double3 &point,
                               const std::vector<double4> &blockingPockets,
-                              const double3x3 &replicaCell,
+                              const PocketCell &pocketCell,
                               const double3 &replicaCorrection)
 {
   double nearest = 1.0e10;
   for (const auto &pocket : blockingPockets)
   {
-    double3 pocketReplicaFrac(pocket.x * replicaCorrection.x,
-                              pocket.y * replicaCorrection.y,
-                              pocket.z * replicaCorrection.z);
-    double3 df = point - pocketReplicaFrac;
-    df.x -= std::rint(df.x);
-    df.y -= std::rint(df.y);
-    df.z -= std::rint(df.z);
-    double3 dr = replicaCell * df;
+    double3 df(point.x / replicaCorrection.x - pocket.x,
+               point.y / replicaCorrection.y - pocket.y,
+               point.z / replicaCorrection.z - pocket.z);
+    double3 dr = pocketCell.nearestImage(df);
     nearest = std::min(nearest, dr.length() - pocket.w);
   }
   return nearest;
+}
+
+// The energy inside a blocking sphere: the pocket's ramp, and no lower than the framework's own energy there
+// (the sphere reaches into the walls round the pocket, and the foot of the ramp is nought).
+double blockedEnergy(double pocket, double frameworkEnergy)
+{
+  return std::max(frameworkEnergy, std::min(-pocket * blockedEnergyPerAngstrom, overlapEnergy));
 }
 
 double wellPotentialEnergy(const double3 &point,
@@ -73,6 +129,8 @@ double wellPotentialEnergy(const double3 &point,
   {
     for (std::size_t iatom = 0; iatom < numberOfAtoms; ++iatom)
     {
+      // a pair with no strength has no energy at any separation, and is left out rather than worked out
+      if (potParameters[iatom].x == 0.0) continue;
       double3 dr = (point - atomPositions[iatom]) - replica;
       dr.x -= std::rint(dr.x);
       dr.y -= std::rint(dr.y);
@@ -84,11 +142,12 @@ double wellPotentialEnergy(const double3 &point,
         double sigma = potParameters[iatom].y;
         double temp = sigma * sigma / rr;
         double rri3 = temp * temp * temp;
-        value += potParameters[iatom].x * (rri3 * (rri3 - 1.0));
+        // each pair is held to the ceiling before it is added, and so is their sum below
+        value += std::min(potParameters[iatom].x * (rri3 * (rri3 - 1.0)), overlapEnergy);
       }
     }
   }
-  return value;
+  return std::min(value, overlapEnergy);
 }
 
 std::vector<bool> dilateBinary(const std::vector<bool> &mask, int nx, int ny, int nz)
@@ -351,8 +410,9 @@ std::vector<float> SKComputeWellSurface::computeWellFieldGrid(int3 size,
     }
   }
 
-  std::vector<float> output(std::size_t(3 * numberOfGridPoints), 0.0f);
+  std::vector<float> output(std::size_t(3) * std::size_t(numberOfGridPoints), 0.0f);
   constexpr double tau = 0.4;
+  const PocketCell pocketCell(replicaCell, correction);
 
   for (int z = 0; z < size.z; ++z)
   {
@@ -365,11 +425,10 @@ std::vector<float> SKComputeWellSurface::computeWellFieldGrid(int3 size,
                                                double(y) / double(size.y),
                                                double(z) / double(size.z));
 
-        double pocket = blockingPocketDistance(gridpos, blockingPockets, replicaCell, correction);
+        double pocket = blockingPockets.empty() ? 1.0e10
+                                                : blockingPocketDistance(gridpos, blockingPockets, pocketCell, correction);
         double value = 0.0;
         double distance = 1.0e10;
-        double3 directionSum(0.0, 0.0, 0.0);
-        double weightSum = 0.0;
 
         for (int j = 0; j < totalNumberOfReplicas; ++j)
         {
@@ -386,25 +445,64 @@ std::vector<float> SKComputeWellSurface::computeWellFieldGrid(int3 size,
             if (rr < 12.0 * 12.0)
             {
               double eps = params[iatom].x;
+              // a pair without dispersion (epsilon 0) has no energy and no wall: it sets no clearance
+              if (!(eps > 0.0)) continue;
               double sigma = params[iatom].y;
               double temp = sigma * sigma / rr;
               double rri3 = temp * temp * temp;
-              value += eps * (rri3 * (rri3 - 1.0));
+              // each pair is held to the ceiling before it is added, so that no term overflows
+              value += std::min(eps * (rri3 * (rri3 - 1.0)), overlapEnergy);
 
-              double r = std::sqrt(rr);
-              double contact = r - twoToOneSixth * sigma;
+              double contact = std::sqrt(rr) - twoToOneSixth * sigma;
               distance = std::min(distance, contact);
-              double w = std::exp(-contact / tau);
+            }
+          }
+        }
+        // each pair is held to the ceiling, and so is their sum: a voxel on top of several atoms is at the
+        // ceiling, not several times it
+        value = std::min(value, overlapEnergy);
+
+        // The medial reliability: the length of the softmin-weighted mean direction to the walls. No
+        // neighbour, or deep inside a wall, is not a medial / filament voxel and the softmin is not consulted
+        // (a voxel on top of an atom would otherwise come out with the mark of a tight channel, not of solid).
+        // The weights are taken relative to the nearest wall, so that none of them overflows.
+        double rel = 1.0;
+        if (!(distance < 1.0e9) || distance < -0.5)
+        {
+          rel = distance < -0.5 ? 1.0 : 0.0;
+        }
+        else
+        {
+          double3 directionSum(0.0, 0.0, 0.0);
+          double weightSum = 0.0;
+          for (int j = 0; j < totalNumberOfReplicas; ++j)
+          {
+            const double3 &replica = replicaVector[std::size_t(j)];
+            for (std::size_t iatom = 0; iatom < numberOfAtoms; ++iatom)
+            {
+              if (!(params[iatom].x > 0.0)) continue;
+              double3 dr = (gridpos - atomPos[iatom]) - replica;
+              dr.x -= std::rint(dr.x);
+              dr.y -= std::rint(dr.y);
+              dr.z -= std::rint(dr.z);
+              dr = replicaCell * dr;
+              double rr = double3::dot(dr, dr);
+              if (!(rr < 12.0 * 12.0)) continue;
+              double r = std::sqrt(rr);
+              if (!(r > 1.0e-6)) continue;
+              double weighted = r - twoToOneSixth * params[iatom].y;
+              if (weighted - distance > 6.0 * tau) continue;
+              double w = std::exp(-(weighted - distance) / tau);
               directionSum += w * (-dr / r);
               weightSum += w;
             }
           }
+          rel = (weightSum > 0.0) ? (directionSum.length() / weightSum) : 0.0;
         }
 
-        double energy = (pocket < 0.0) ? std::min(-pocket * blockedEnergyPerAngstrom, overlapEnergy)
-                                       : std::min(value, overlapEnergy);
+        // the pocket's ramp, and no lower than the framework's own energy
+        double energy = (pocket < 0.0) ? blockedEnergy(pocket, value) : value;
         double finalDist = std::min(distance, pocket);
-        double rel = (weightSum > 0.0) ? (directionSum.length() / weightSum) : 1.0;
 
         output[std::size_t(3 * igrid + 0)] = float(energy);
         output[std::size_t(3 * igrid + 1)] = float(finalDist);
@@ -439,7 +537,7 @@ std::vector<float4> SKComputeWellSurface::constructWellSurfaceVertexBuffer(const
                                                                            int3 dimensions)
 {
   int numberOfGridPoints = dimensions.x * dimensions.y * dimensions.z;
-  if (numberOfGridPoints <= 0 || field.size() < std::size_t(3 * numberOfGridPoints))
+  if (numberOfGridPoints <= 0 || field.size() < std::size_t(3) * std::size_t(numberOfGridPoints))
   {
     return {};
   }
@@ -519,6 +617,7 @@ void SKComputeWellSurface::refineWellSurfaceVertices(std::vector<float4> &vertex
   constexpr double tau = 0.4;
   constexpr double invphi = 0.6180339887498949;
   constexpr int coarse = 14;
+  const PocketCell pocketCell(replicaCell, correction);
 
   for (std::size_t vertexId = 0; vertexId < numberOfVertices; ++vertexId)
   {
@@ -529,26 +628,44 @@ void SKComputeWellSurface::refineWellSurfaceVertices(std::vector<float4> &vertex
     double3 point = quantized * correction;
 
     double energyHere = wellPotentialEnergy(point, atomPos, params, replicaCell, replicas);
+
+    // a point in a blocking sphere has the blocked ramp's energy, as on the field, and is not moved
+    double pocket = blockingPockets.empty() ? 1.0e10
+                                            : blockingPocketDistance(point, blockingPockets, pocketCell, correction);
+    if (pocket < 0.0)
+    {
+      continue;
+    }
+
     if (energyHere > double(isovalue) - 0.02 * std::abs(double(isovalue)))
     {
       continue;
     }
 
+    // the nearest wall: a pair without dispersion has none, and one beyond the cut-off is not felt
     double nearest = 1.0e10;
     for (const auto &replica : replicas)
     {
       for (std::size_t iatom = 0; iatom < numberOfAtoms; ++iatom)
       {
+        if (!(params[iatom].x > 0.0)) continue;
         double3 dr = (point - atomPos[iatom]) - replica;
         dr.x -= std::rint(dr.x);
         dr.y -= std::rint(dr.y);
         dr.z -= std::rint(dr.z);
         dr = replicaCell * dr;
-        nearest = std::min(nearest, dr.length() - twoToOneSixth * params[iatom].y);
+        double rr = std::max(double3::dot(dr, dr), 1.0e-8);
+        if (!(rr < 12.0 * 12.0)) continue;
+        nearest = std::min(nearest, std::sqrt(rr) - twoToOneSixth * params[iatom].y);
       }
     }
 
-    if (blockingPocketDistance(point, blockingPockets, replicaCell, correction) < nearest)
+    if (pocket < nearest)
+    {
+      continue;
+    }
+    // no dispersing atom within the cut-off: the softmin would weigh against the 1e10 sentinel
+    if (!(nearest < 1.0e9))
     {
       continue;
     }
@@ -559,6 +676,7 @@ void SKComputeWellSurface::refineWellSurfaceVertices(std::vector<float4> &vertex
     {
       for (std::size_t iatom = 0; iatom < numberOfAtoms; ++iatom)
       {
+        if (!(params[iatom].x > 0.0)) continue;
         double3 dr = (point - atomPos[iatom]) - replica;
         dr.x -= std::rint(dr.x);
         dr.y -= std::rint(dr.y);
@@ -582,12 +700,23 @@ void SKComputeWellSurface::refineWellSurfaceVertices(std::vector<float4> &vertex
 
     double3 rayFractional = inverseCell * (directionSum / dirLen);
 
+    // the ray does not cross into a blocking sphere: a point inside one has the blocked energy
+    auto energyAlong = [&](double s) -> double
+    {
+      const double3 moved = point + s * rayFractional;
+      const double energyThere = wellPotentialEnergy(moved, atomPos, params, replicaCell, replicas);
+      if (blockingPockets.empty()) return energyThere;
+      const double pocketThere = blockingPocketDistance(moved, blockingPockets, pocketCell, correction);
+      if (pocketThere < 0.0) return blockedEnergy(pocketThere, energyThere);
+      return energyThere;
+    };
+
     double sBest = 0.0;
     double uBest = energyHere;
     for (int i = -coarse; i <= coarse; ++i)
     {
       double s = span * double(i) / double(coarse);
-      double u = wellPotentialEnergy(point + s * rayFractional, atomPos, params, replicaCell, replicas);
+      double u = energyAlong(s);
       if (u < uBest)
       {
         uBest = u;
@@ -603,8 +732,8 @@ void SKComputeWellSurface::refineWellSurfaceVertices(std::vector<float4> &vertex
     double b = sBest + span / double(coarse);
     double x1 = b - invphi * (b - a);
     double x2 = a + invphi * (b - a);
-    double f1 = wellPotentialEnergy(point + x1 * rayFractional, atomPos, params, replicaCell, replicas);
-    double f2 = wellPotentialEnergy(point + x2 * rayFractional, atomPos, params, replicaCell, replicas);
+    double f1 = energyAlong(x1);
+    double f2 = energyAlong(x2);
     for (int iteration = 0; iteration < 20; ++iteration)
     {
       if (f1 < f2)
@@ -613,7 +742,7 @@ void SKComputeWellSurface::refineWellSurfaceVertices(std::vector<float4> &vertex
         x2 = x1;
         f2 = f1;
         x1 = b - invphi * (b - a);
-        f1 = wellPotentialEnergy(point + x1 * rayFractional, atomPos, params, replicaCell, replicas);
+        f1 = energyAlong(x1);
       }
       else
       {
@@ -621,7 +750,7 @@ void SKComputeWellSurface::refineWellSurfaceVertices(std::vector<float4> &vertex
         x1 = x2;
         f1 = f2;
         x2 = a + invphi * (b - a);
-        f2 = wellPotentialEnergy(point + x2 * rayFractional, atomPos, params, replicaCell, replicas);
+        f2 = energyAlong(x2);
       }
     }
     double s = 0.5 * (a + b);
@@ -639,7 +768,7 @@ std::vector<float4> SKComputeWellSurface::constructWellFilamentVertexBuffer(cons
   int ny = dimensions.y;
   int nz = dimensions.z;
   int numberOfGridPoints = nx * ny * nz;
-  if (nx <= 0 || ny <= 0 || nz <= 0 || field.size() < std::size_t(3 * numberOfGridPoints))
+  if (nx <= 0 || ny <= 0 || nz <= 0 || field.size() < std::size_t(3) * std::size_t(numberOfGridPoints))
   {
     return {};
   }

@@ -47,29 +47,33 @@ public:
   QString HMString() const {return _HMString;}
   qint64 pointGroupNumber() const {return _pointGroupNumber;}
   QString qualifier() const {return _qualifier;}
+  char ext() const {return _ext;}  // the number 1 or 2 for an origin choice, 'H' or 'R' for axes, else 0
   Symmorphicity symmorphicity() const {return _symmorphicity;}
   QString symmorphicityString() const;
   QString centringString() const;
   bool standard() const {return _standard;}
+  bool standardSetting() const {return _standard;}
 
-  const std::string encodedGenerators() const {return _encodedGenerators;}
-  const std::string encodedSeitz() const {return _encodedSeitz;}
+  const std::string &encodedGenerators() const {return _encodedGenerators;}
+  const std::string &encodedSeitz() const {return _encodedSeitz;}
 
   bool inversionAtOrigin() const {return _inversionAtOrigin;}
   int3 inversionCenter() const {return _inversionCenter;}
 
-  const std::vector<int3> latticeTranslations() const {return _latticeTranslations;}
+  const std::vector<int3> &latticeTranslations() const {return _latticeTranslations;}
   Centring centring() const {return _centring;}
 
   // check
   SKAsymmetricUnit asymmetricUnit() const {return _asymmetricUnit;}
+  const std::string &schoenflies() const {return _schoenflies;}
+  SKTransformationMatrix transformationMatrix() const {return _transformationMatrix;}
 
   friend std::ostream& operator<<(std::ostream& os, const SKSpaceGroupSetting& setting);
 private:
   qint64 _HallNumber = 1;
   qint64 _spaceGroupNumber = 1;      // space group number (1-230)
   qint64 _order;
-  char _ext;                         // '1', '2', 'H', 'R' or '\0'
+  char _ext;                         // the number 1 or 2 (origin choice), 'H', 'R' or 0
   QString _qualifier;                // e.g. "-cba" or "b1"
   QString _HMString;                 // H-M symbol; nul-terminated string
   QString _HallString;               // Hall symbol; nul-terminated string

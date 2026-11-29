@@ -1,7 +1,16 @@
 add_executable(tst_symmetrykit
   main.cpp
   qfuzzycompare.cpp
+  tst_cell.cpp
   tst_cifparser.cpp
+  tst_port_cifspacegroup.cpp
+  tst_raspa3_cifsymmetry.cpp
+  tst_raspa3_generatedspacegroups.cpp
+  tst_raspa3_nigglireduction.cpp
+  tst_raspa3_spacegroupdatabase.cpp
+  tst_raspa3_symmetryfixes.cpp
+  tst_raspa3regressions.cpp
+  tst_parsers.cpp
   tst_symmetrykitfindconventionalcell.cpp
   tst_symmetrykitfindpointgroup.cpp
   tst_symmetrykitfindpointgroupnopartialoccupancies.cpp

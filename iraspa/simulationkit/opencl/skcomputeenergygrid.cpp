@@ -25,6 +25,14 @@
 #include <cmath>
 #include <algorithm>
 #include <limits>
+#include <stdexcept>
+#include <vector>
+
+namespace
+{
+// The ceiling an overlap is held at [K], the same on the device and on the processor.
+constexpr double energyCeiling = 10000000.0;
+}
 
 // two macros ensures any macro passed will
 // be expanded before being stringified
@@ -75,32 +83,58 @@ std::vector<bool> SKComputeEnergyGrid::blockedGridPoints(int3 size, double3x3 un
   int nx = size.x;
   int ny = size.y;
   int nz = size.z;
-  int total = nx * ny * nz;
-  std::vector<bool> blocked(static_cast<std::size_t>(total), false);
+  if (nx <= 0 || ny <= 0 || nz <= 0) return {};
+  // the voxel count is widened before multiplying
+  std::size_t total = static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny) * static_cast<std::size_t>(nz);
+  std::vector<bool> blocked(total, false);
   if (blockingPockets.empty()) return blocked;
+
+  // The widths of the cell perpendicular to its faces: a point within a radius of a centre is no more than
+  // radius / width away from it in fractions, whatever the shape of the cell, which bounds the voxels to look at.
+  double3 crossBC = double3::cross(unitCell[1], unitCell[2]);
+  double3 crossCA = double3::cross(unitCell[2], unitCell[0]);
+  double3 crossAB = double3::cross(unitCell[0], unitCell[1]);
+  double volume = std::abs(double3::dot(unitCell[0], crossBC));
+  if (!(volume > 0.0)) return blocked;
+  double3 widths(volume / crossBC.length(), volume / crossCA.length(), volume / crossAB.length());
 
   for (const auto &pocket : blockingPockets)
   {
     double radius = pocket.w;
-    if (radius <= 0.0) continue;
+    if (!(radius > 0.0)) continue;
     double rSq = radius * radius;
-    double3 pFrac(pocket.x, pocket.y, pocket.z);
+    double3 pFrac(pocket.x - std::floor(pocket.x), pocket.y - std::floor(pocket.y), pocket.z - std::floor(pocket.z));
 
-    for (int iz = 0; iz < nz; ++iz)
+    // Every voxel image within reach of the sphere is visited at its own (unwrapped) position, so the copy of
+    // the sphere that is nearest in Angstrom is the one measured against. Rounding the fractional difference
+    // instead takes the copy nearest in fractions, which in a skewed cell put a point inside a wide sphere
+    // outside it.
+    int cx = int(std::floor(pFrac.x * double(nx)));
+    int cy = int(std::floor(pFrac.y * double(ny)));
+    int cz = int(std::floor(pFrac.z * double(nz)));
+    int dnx = int(std::ceil(radius / widths.x * double(nx))) + 1;
+    int dny = int(std::ceil(radius / widths.y * double(ny))) + 1;
+    int dnz = int(std::ceil(radius / widths.z * double(nz))) + 1;
+
+    for (int dz = -dnz; dz <= dnz; ++dz)
     {
-      double sz = double(iz) / double(nz);
-      for (int iy = 0; iy < ny; ++iy)
+      int izRaw = cz + dz;
+      int iz = ((izRaw % nz) + nz) % nz;
+      double sz = double(izRaw) / double(nz) - pFrac.z;
+      for (int dy = -dny; dy <= dny; ++dy)
       {
-        double sy = double(iy) / double(ny);
-        int baseIdx = (iz * ny + iy) * nx;
-        for (int ix = 0; ix < nx; ++ix)
+        int iyRaw = cy + dy;
+        int iy = ((iyRaw % ny) + ny) % ny;
+        double sy = double(iyRaw) / double(ny) - pFrac.y;
+        std::size_t baseIdx = (static_cast<std::size_t>(iz) * static_cast<std::size_t>(ny) + static_cast<std::size_t>(iy)) * static_cast<std::size_t>(nx);
+        for (int dx = -dnx; dx <= dnx; ++dx)
         {
-          std::size_t idx = static_cast<std::size_t>(baseIdx + ix);
+          int ixRaw = cx + dx;
+          int ix = ((ixRaw % nx) + nx) % nx;
+          std::size_t idx = baseIdx + static_cast<std::size_t>(ix);
           if (blocked[idx]) continue;
-          double sx = double(ix) / double(nx);
-          double3 df(sx - pFrac.x, sy - pFrac.y, sz - pFrac.z);
-          df = df - double3::rint(df);
-          double3 dr = unitCell * df;
+          double sx = double(ixRaw) / double(nx) - pFrac.x;
+          double3 dr = unitCell * double3(sx, sy, sz);
           if (double3::dot(dr, dr) <= rSq)
           {
             blocked[idx] = true;
@@ -146,13 +180,34 @@ std::vector<cl_float> SKComputeEnergyGrid::computeEnergyGridGPUImplementation(in
                                                                               std::vector<double3> positions, std::vector<double2> potentialParameters,
                                                                               double3x3 unitCell, int3 numberOfReplicas) noexcept(false)
 {
+  if (size.x <= 0 || size.y <= 0 || size.z <= 0)
+  {
+    return {};
+  }
+  if (potentialParameters.size() < positions.size())
+  {
+    throw std::runtime_error("SKComputeEnergyGrid: fewer potential parameters than positions");
+  }
   size_t numberOfAtoms = positions.size();
-  int temp = size.x*size.y*size.z;
+  // the voxel count is widened before multiplying; the device kernel indexes the grid with a 32-bit int
+  size_t temp = size_t(size.x) * size_t(size.y) * size_t(size.z);
+  if (temp > size_t(std::numeric_limits<cl_int>::max()))
+  {
+    throw std::runtime_error("SKComputeEnergyGrid: the grid has more voxels than the device kernel can index");
+  }
   cl_int err = 0;
 
+  // a cell with no atoms in it is a field of nought everywhere (of the size of the grid, not of the padded range)
+  if (numberOfAtoms == 0)
+  {
+    return std::vector<cl_float>(temp, 0.0f);
+  }
+
   // make sure the the global work size is an multiple of the work group size
-  // (detected on NVIDIA)
-  size_t numberOfGridPoints = (temp  + _workGroupSize-1) & ~(_workGroupSize-1);
+  // (detected on NVIDIA). A group may be of any size, not only a power of two, so the count is rounded up by
+  // division: a bitmask rounds to a multiple only for a power of two, and overran the buffers otherwise.
+  size_t workGroupSize = std::max<size_t>(_workGroupSize, 1);
+  size_t numberOfGridPoints = ((temp + workGroupSize - 1) / workGroupSize) * workGroupSize;
   size_t global_work_size = numberOfGridPoints;
 
   std::vector<cl_float4> pos(numberOfAtoms);
@@ -166,7 +221,15 @@ std::vector<cl_float> SKComputeEnergyGrid::computeEnergyGridGPUImplementation(in
 
   double3 correction = double3(1.0/double(numberOfReplicas.x), 1.0/double(numberOfReplicas.y), 1.0/double(numberOfReplicas.z));
 
-  if (numberOfAtoms > 0)
+  // What is made on the device below is released on leaving, by a return or a throw (it was released by hand
+  // at the end only, and an error on the way left it on the device).
+  struct Handles
+  {
+    std::vector<cl_mem> made;
+    cl_mem keep(cl_mem memory) { if (memory) made.push_back(memory); return memory; }
+    ~Handles() { for (cl_mem memory : made) clReleaseMemObject(memory); }
+  } handles;
+
   {
     for(size_t i=0 ; i<numberOfAtoms; i++)
     {
@@ -183,7 +246,7 @@ std::vector<cl_float> SKComputeEnergyGrid::computeEnergyGridGPUImplementation(in
       sigma[i] = cl_float(0.5 * (currentPotentialParameters.y + probeParameter.y));
     }
 
-    int index = 0;
+    size_t index = 0;
     for(int k=0; k<size.z;k++)
     {
       for(int j=0; j<size.y; j++)
@@ -198,32 +261,32 @@ std::vector<cl_float> SKComputeEnergyGrid::computeEnergyGridGPUImplementation(in
       }
     }
 
-    cl_mem inputPos = clCreateBuffer(_clContext,  CL_MEM_READ_ONLY,  sizeof(float4) * pos.size(), nullptr, &err);
+    cl_mem inputPos = handles.keep(clCreateBuffer(_clContext,  CL_MEM_READ_ONLY,  sizeof(float4) * pos.size(), nullptr, &err));
     if (err != CL_SUCCESS) {throw std::runtime_error("OpenCL clCreateBuffer failed " __FILE__ ":" STRINGIZE(__LINE__));}
 
     err = clEnqueueWriteBuffer(_clCommandQueue, inputPos, CL_TRUE, 0, sizeof(float4) * pos.size(), pos.data(), 0, nullptr, nullptr);
     if (err != CL_SUCCESS) {throw std::runtime_error("OpenCL clCommandQueue failed " __FILE__ ":" STRINGIZE(__LINE__));}
 
-    cl_mem inputGridPos = clCreateBuffer(_clContext, CL_MEM_READ_ONLY,  sizeof(cl_float4) * gridPositions.size(), nullptr, &err);
+    cl_mem inputGridPos = handles.keep(clCreateBuffer(_clContext, CL_MEM_READ_ONLY,  sizeof(cl_float4) * gridPositions.size(), nullptr, &err));
     if (err != CL_SUCCESS) {throw std::runtime_error("OpenCL clCreateBuffer failed " __FILE__ ":" STRINGIZE(__LINE__));}
 
     err = clEnqueueWriteBuffer(_clCommandQueue, inputGridPos, CL_TRUE, 0, sizeof(cl_float4) * gridPositions.size(), gridPositions.data(), 0, nullptr, nullptr);
     if (err != CL_SUCCESS) {throw std::runtime_error("OpenCL clEnqueueWriteBuffer failed " __FILE__ ":" STRINGIZE(__LINE__));}
 
-    cl_mem inputEpsilon = clCreateBuffer(_clContext, CL_MEM_READ_ONLY,  sizeof(cl_float) * epsilon.size(), nullptr, &err);
+    cl_mem inputEpsilon = handles.keep(clCreateBuffer(_clContext, CL_MEM_READ_ONLY,  sizeof(cl_float) * epsilon.size(), nullptr, &err));
     if (err != CL_SUCCESS) {throw std::runtime_error("OpenCL clCreateBuffer failed " __FILE__ ":" STRINGIZE(__LINE__));}
 
     err = clEnqueueWriteBuffer(_clCommandQueue, inputEpsilon, CL_TRUE, 0, sizeof(cl_float) * epsilon.size(), epsilon.data(), 0, nullptr, nullptr);
     if (err != CL_SUCCESS) {throw std::runtime_error("OpenCL clEnqueueWriteBuffer failed " __FILE__ ":" STRINGIZE(__LINE__));}
 
-    cl_mem inputSigma = clCreateBuffer(_clContext, CL_MEM_READ_ONLY, sizeof(cl_float) * sigma.size(), nullptr, &err);
+    cl_mem inputSigma = handles.keep(clCreateBuffer(_clContext, CL_MEM_READ_ONLY, sizeof(cl_float) * sigma.size(), nullptr, &err));
     if (err != CL_SUCCESS) {throw std::runtime_error("OpenCL clCreateBuffer failed " __FILE__ ":" STRINGIZE(__LINE__));}
 
     err = clEnqueueWriteBuffer(_clCommandQueue, inputSigma, CL_TRUE, 0, sizeof(cl_float) * sigma.size(), sigma.data(), 0, nullptr, nullptr);
     if (err != CL_SUCCESS) {throw std::runtime_error("OpenCL clCommandQueue failed " __FILE__ ":" STRINGIZE(__LINE__));}
 
     // set work-item dimensions
-    size_t totalNumberOfReplicas = numberOfReplicas.x * numberOfReplicas.y * numberOfReplicas.z;
+    size_t totalNumberOfReplicas = size_t(numberOfReplicas.x) * size_t(numberOfReplicas.y) * size_t(numberOfReplicas.z);
     cl_int clNumberOfReplicas =  cl_int(totalNumberOfReplicas);
     std::vector<cl_float4> replicaVector(totalNumberOfReplicas);
     index = 0;
@@ -244,14 +307,14 @@ std::vector<cl_float> SKComputeEnergyGrid::computeEnergyGridGPUImplementation(in
     }
 
     // allocate xpos memory and queue it to the device
-    cl_mem replicaCellBuffer = clCreateBuffer(_clContext, CL_MEM_READ_ONLY,  sizeof(cl_float4) * replicaVector.size(), nullptr, &err);
+    cl_mem replicaCellBuffer = handles.keep(clCreateBuffer(_clContext, CL_MEM_READ_ONLY,  sizeof(cl_float4) * replicaVector.size(), nullptr, &err));
     if (err != CL_SUCCESS) {throw std::runtime_error("OpenCL clCreateBuffer failed " __FILE__ ":" STRINGIZE(__LINE__));}
 
     err = clEnqueueWriteBuffer(_clCommandQueue, replicaCellBuffer, CL_TRUE, 0, sizeof(cl_float4) * replicaVector.size(), replicaVector.data(), 0, nullptr, nullptr);
     if (err != CL_SUCCESS) {throw std::runtime_error("OpenCL clEnqueueWriteBuffer failed " __FILE__ ":" STRINGIZE(__LINE__));}
 
     // allocate memory for the output and queue it to the device
-    cl_mem outputMemory = clCreateBuffer(_clContext, CL_MEM_READ_WRITE, sizeof(cl_float) * output.size(), nullptr, &err);
+    cl_mem outputMemory = handles.keep(clCreateBuffer(_clContext, CL_MEM_READ_WRITE, sizeof(cl_float) * output.size(), nullptr, &err));
     if (err != CL_SUCCESS) {throw std::runtime_error("OpenCL clCreateBuffer failed " __FILE__ ":" STRINGIZE(__LINE__));}
 
     err = clEnqueueWriteBuffer(_clCommandQueue, outputMemory, CL_TRUE, 0, sizeof(cl_float) * output.size(), output.data(), 0, nullptr, nullptr);
@@ -265,14 +328,21 @@ std::vector<cl_float> SKComputeEnergyGrid::computeEnergyGridGPUImplementation(in
     cl_float4 clCellb = {{cl_float(replicaCell[0][1]), cl_float(replicaCell[1][1]), cl_float(replicaCell[2][1]), cl_float(0.0)}};
     cl_float4 clCellc = {{cl_float(replicaCell[0][2]), cl_float(replicaCell[1][2]), cl_float(replicaCell[2][2]), cl_float(0.0)}};
 
+    // the ceiling an overlap is held at [K], the same on the device and on the processor
+    cl_float clCeiling = cl_float(energyCeiling);
+    // the points past the end of the grid are padding of the work range and are not computed
+    cl_int clNumberOfPoints = cl_int(temp);
+
     size_t unitsOfWorkDone = 0;
     size_t sizeOfWorkBatch = 4096;
     while(unitsOfWorkDone < positions.size())
     {
-      size_t numberOfAtomsPerThreadgroup = std::min(sizeOfWorkBatch, int(positions.size())-unitsOfWorkDone);
+      size_t numberOfAtomsPerThreadgroup = std::min(sizeOfWorkBatch, positions.size()-unitsOfWorkDone);
 
       cl_int startIndex = cl_int(unitsOfWorkDone);
       cl_int endIndex = cl_int(unitsOfWorkDone + numberOfAtomsPerThreadgroup);
+      // the sum over all batches is held at the ceiling once, when the last batch is in
+      cl_int lastBatch = (unitsOfWorkDone + sizeOfWorkBatch >= positions.size()) ? 1 : 0;
       err  = clSetKernelArg(_kernel,  0, sizeof(cl_mem), &inputPos);
       err |= clSetKernelArg(_kernel,  1, sizeof(cl_mem), &inputGridPos);
       err |= clSetKernelArg(_kernel,  2, sizeof(cl_mem), &inputEpsilon);
@@ -285,7 +355,10 @@ std::vector<cl_float> SKComputeEnergyGrid::computeEnergyGridGPUImplementation(in
       err |= clSetKernelArg(_kernel,  9, sizeof(cl_float4), &clCellc);
       err |= clSetKernelArg(_kernel,  10, sizeof(cl_int), &startIndex);
       err |= clSetKernelArg(_kernel,  11, sizeof(cl_int), &endIndex);
-      err |= clEnqueueNDRangeKernel(_clCommandQueue, _kernel, 1, nullptr, &global_work_size, &_workGroupSize, 0, nullptr, nullptr);
+      err |= clSetKernelArg(_kernel,  12, sizeof(cl_float), &clCeiling);
+      err |= clSetKernelArg(_kernel,  13, sizeof(cl_int), &lastBatch);
+      err |= clSetKernelArg(_kernel,  14, sizeof(cl_int), &clNumberOfPoints);
+      err |= clEnqueueNDRangeKernel(_clCommandQueue, _kernel, 1, nullptr, &global_work_size, &workGroupSize, 0, nullptr, nullptr);
       if (err != CL_SUCCESS) {throw std::runtime_error("OpenCL clEnqueueNDRangeKernel failed " __FILE__ ":" STRINGIZE(__LINE__));}
 
       clFinish(_clCommandQueue);
@@ -299,14 +372,7 @@ std::vector<cl_float> SKComputeEnergyGrid::computeEnergyGridGPUImplementation(in
 
     clFinish(_clCommandQueue);
 
-    outputData.resize(size.x * size.y * size.z);
-
-    clReleaseMemObject(inputPos);
-    clReleaseMemObject(inputGridPos);
-    clReleaseMemObject(inputEpsilon);
-    clReleaseMemObject(inputSigma);
-    clReleaseMemObject(replicaCellBuffer);
-    clReleaseMemObject(outputMemory);
+    outputData.resize(temp);
   }
   return outputData;
 }
@@ -324,11 +390,15 @@ __kernel void ComputeEnergyGrid(__global float4 *position,
                                 const float4 cellb,
                                 const float4 cellc,
                                 const int startIndexAtoms,
-                                const int endIndexAtoms)
+                                const int endIndexAtoms,
+                                const float ceiling,
+                                const int lastBatch,
+                                const int numberOfPoints)
 {
   int igrid = get_global_id(0);
-  int lsize = get_local_size(0);
-  int lid = get_local_id(0);
+
+  // the range is padded out to whole groups; a point past the end of the grid is padding
+  if (igrid >= numberOfPoints) return;
 
   int iatom;
   float value = 0.0f;
@@ -353,17 +423,26 @@ __kernel void ComputeEnergyGrid(__global float4 *position,
 
       float size = sigma[iatom];
 
-      float rr = dot(dr,dr);
-      if (rr<12.0f*12.0f)
+      // A grid point can lie on an atom's centre, where the pair energy has no value. Held off zero the
+      // separation gives an energy far above the ceiling, which is what the point is worth. A pair with no
+      // strength is skipped outright: its bracket overflows there and nought times that is not a number.
+      float rr = fmax(dot(dr,dr), 1.0e-6f);
+      if (rr<12.0f*12.0f && epsilon[iatom] != 0.0f)
       {
         float temp = size*size/rr;
         float rri3 = temp * temp * temp;
-        value += epsilon[iatom]*(rri3*(rri3-1.0f));
+        // Each term is held down before it is added, so that none overflows to something a later addition
+        // would turn into a value that is not a number.
+        value += min(epsilon[iatom]*(rri3*(rri3-1.0f)), ceiling);
       }
     }
   }
 
-  output[ igrid ] += min(value,10000000.0f);
+  // The atoms come a batch at a time and the field is their sum over all of the batches, so it is the sum
+  // that is held at the ceiling, once, when the last of them is in. Holding each batch down by itself made
+  // the field depend on which atoms happened to share a batch.
+  float total = output[ igrid ] + value;
+  output[ igrid ] = (lastBatch != 0) ? min(total, ceiling) : total;
 }
 )foo";
 
@@ -373,8 +452,14 @@ std::vector<cl_float> SKComputeEnergyGrid::computeEnergyGridCPUImplementation(in
                                                                               double3x3 unitCell, int3 numberOfReplicas) noexcept
 {
 
-  size_t numberOfAtoms = positions.size();
-  int temp = size.x*size.y*size.z;
+  if (size.x <= 0 || size.y <= 0 || size.z <= 0)
+  {
+    return {};
+  }
+  // (an atom without parameters is left out rather than read past the end of them)
+  size_t numberOfAtoms = std::min(positions.size(), potentialParameters.size());
+  // the voxel count is widened before multiplying
+  size_t temp = size_t(size.x) * size_t(size.y) * size_t(size.z);
 
   std::vector<cl_float> outputData = std::vector<cl_float>(temp);
 
@@ -421,6 +506,10 @@ std::vector<cl_float> SKComputeEnergyGrid::computeEnergyGridCPUImplementation(in
           // mixing rule for the atom and the probe
           double sigma = cl_float(0.5 * (currentPotentialParameters.y + probeParameter.y));
 
+          // A pair with no strength has no energy at any separation and is left out, as on the device:
+          // on an atom's centre its bracket overflows and nought times that is not a number.
+          if (epsilon == 0.0) continue;
+
           for(int j=0;j<totalNumberOfReplicas;j++)
           {
             double3 ds = gridPosition - position - replicaVector[j];
@@ -429,17 +518,21 @@ std::vector<cl_float> SKComputeEnergyGrid::computeEnergyGridCPUImplementation(in
             ds.z -= std::rint(ds.z);
             double3 dr = replicaCell * ds;
 
-            double rr = dr.x*dr.x + dr.y*dr.y + dr.z*dr.z;
+            // A grid point can land on an atom's centre, where the pair energy has no value. The separation
+            // is held off zero so that the sum stays a number; the point is far above the ceiling either way.
+            double rr = std::max(dr.x*dr.x + dr.y*dr.y + dr.z*dr.z, 1.0e-6);
             if (rr<12.0*12.0)
             {
               double sigma2rr = sigma*sigma/rr;
               double rri3 = sigma2rr * sigma2rr * sigma2rr;
-              value += epsilon*(rri3*(rri3-1.0f));
+              // Each term is held down before it is added rather than the sum afterwards, so that no term
+              // overflows to something a later addition would turn into a value that is not a number.
+              value += std::min(epsilon*(rri3*(rri3-1.0f)), energyCeiling);
             }
           }
         }
 
-        outputData[x + y* size.x + z * size.x * size.y] += std::min(value,10000000.0);
+        outputData[size_t(x) + size_t(size.x) * (size_t(y) + size_t(size.y) * size_t(z))] = cl_float(std::min(value,energyCeiling));
       }
     }
   }

@@ -15,6 +15,8 @@ layout(std430, binding = 1) buffer PartialSumsBuffer
 layout(push_constant) uniform PushConstants
 {
   int numberOfVoxels;
+  float exponentCeiling;
+  float logShift;
 } pc;
 
 shared float localSums[256];
@@ -28,7 +30,11 @@ void main()
   float value = 0.0;
   if (globalId < uint(pc.numberOfVoxels))
   {
-    value = exp(-(1.0 / 298.0) * inputEnergy[globalId]);
+    // The weight is held below e^exponentCeiling and taken relative to e^logShift, the deepest point of the
+    // field when that is beyond e^80: in single precision exp overflows past 88.7, and one voxel in a deep
+    // well turned the whole void fraction into infinity. Relative to the deepest point no weight is above
+    // one; the host puts the shift back.
+    value = exp(min(-(1.0 / 298.0) * inputEnergy[globalId], pc.exponentCeiling) - pc.logShift);
   }
   localSums[localId] = value;
 

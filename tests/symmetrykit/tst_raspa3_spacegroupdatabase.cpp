@@ -1,0 +1,250 @@
+// Ported from raspa3 symmetrykit-tests/space_group_database.cpp (GoogleTest) to run under Qt Test through raspa3testshim.h.
+// The test bodies are those of raspa3, adapted to the Qt port's types (int atom types and Hall numbers, QString
+// symbols).
+
+#include "raspa3testshim.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <stdexcept>
+#include <map>
+#include <numeric>
+#include <optional>
+#include <random>
+#include <set>
+#include <string>
+#include <tuple>
+#include <vector>
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QString>
+#include <QtMath>
+#include <QTextStream>
+
+#include <mathkit.h>
+#include <symmetrykit.h>
+#include "skintegersymmetryoperationset.h"
+#include "skrotationalchangeofbasis.h"
+#include "skseitzmatrix.h"
+#include "sksymmetryoperationset.h"
+
+// The symmetry operations of every space-group setting are held in the database as a
+// string, three characters per operation and one character per row of the Seitz matrix.
+// Nothing in the reader validates that string: SKSeitzIntegerMatrix::SeitzMatrices takes
+// its length divided by three as the number of operations and indexes the row table
+// without a bounds check. A string of the wrong length therefore yields the wrong number
+// of operations, and, because the grouping shifts, garbage for every operation after the
+// damage. The atoms that follow are then at wrong positions rather than on top of each
+// other, so the coincident-image merge in the CIF reader cannot repair or even notice it.
+//
+// The tests below check the invariants that make such a string detectable.
+
+namespace
+{
+// Translations are stored with a denominator of 24. Composition can drive a component
+// negative, and the built-in comparison uses the sign-preserving %, so reduce into
+// [0, 24) before comparing.
+int3 reducedTranslation(int3 translation)
+{
+  const auto wrap = [](int value) { return ((value % 24) + 24) % 24; };
+  return int3(wrap(translation.x), wrap(translation.y), wrap(translation.z));
+}
+
+using OperationKey = std::array<int, 12>;
+
+OperationKey keyOf(const SKSeitzIntegerMatrix& matrix)
+{
+  const int3x3& r = matrix.rotation.int3x3;
+  const int3 t = reducedTranslation(matrix.translation);
+  return OperationKey{r.m11, r.m12, r.m13, r.m21, r.m22, r.m23, r.m31, r.m32, r.m33, t.x, t.y, t.z};
+}
+
+// spaceGroupData[0] is a placeholder; the settings proper are 1 through 530.
+constexpr std::size_t firstHallNumber = 1;
+constexpr std::size_t lastHallNumber = 530;
+
+std::string describe(std::size_t hallNumber)
+{
+  const SKSpaceGroupSetting& setting = SKSpaceGroupDataBase::spaceGroupData[hallNumber];
+  return "Hall " + std::to_string(hallNumber) + " (space group " + std::to_string(setting.number()) + ", '" +
+         setting.HMString().toStdString() + "', Hall symbol '" + setting.HallString().toStdString() +
+         "', qualifier '" + setting.qualifier().toStdString() + "')";
+}
+}  // namespace
+
+TEST(SpaceGroupDatabase, EncodedSeitzStringHoldsThreeCharactersPerOperation)
+{
+  for (std::size_t hallNumber = firstHallNumber; hallNumber <= lastHallNumber; ++hallNumber)
+  {
+    const SKSpaceGroupSetting& setting = SKSpaceGroupDataBase::spaceGroupData[hallNumber];
+    EXPECT_EQ(setting.encodedSeitz().size(), 3 * setting.order()) << describe(hallNumber);
+  }
+}
+
+TEST(SpaceGroupDatabase, EncodedSeitzStringUsesOnlyKnownRows)
+{
+  const std::size_t rows = SKSeitzIntegerMatrix::SeitzData.size();
+  for (std::size_t hallNumber = firstHallNumber; hallNumber <= lastHallNumber; ++hallNumber)
+  {
+    const SKSpaceGroupSetting& setting = SKSpaceGroupDataBase::spaceGroupData[hallNumber];
+    for (const char character : setting.encodedSeitz())
+    {
+      const int index = character - '0';
+      EXPECT_GE(index, 0) << describe(hallNumber) << ", character '" << character << "'";
+      EXPECT_LT(static_cast<std::size_t>(index), rows)
+          << describe(hallNumber) << ", character '" << character << "'";
+    }
+  }
+}
+
+TEST(SpaceGroupDatabase, EverySettingExpandsToAGroupOfItsDeclaredOrder)
+{
+  for (std::size_t hallNumber = firstHallNumber; hallNumber <= lastHallNumber; ++hallNumber)
+  {
+    const SKSpaceGroupSetting& setting = SKSpaceGroupDataBase::spaceGroupData[hallNumber];
+    const std::string where = describe(hallNumber);
+
+    const auto operations = setting.fullSeitzMatrices().operations;
+    ASSERT_EQ(operations.size(), setting.order()) << where;
+
+    std::vector<SKSeitzIntegerMatrix> elements(operations.begin(), operations.end());
+    std::set<OperationKey> present;
+    for (const SKSeitzIntegerMatrix& element : elements)
+    {
+      present.insert(keyOf(element));
+    }
+    ASSERT_EQ(present.size(), setting.order()) << where << ": operations are not distinct modulo a lattice vector";
+
+    // Every element is a proper crystallographic rotation.
+    for (const SKSeitzIntegerMatrix& element : elements)
+    {
+      SKRotationMatrix rotation = element.rotation;
+      EXPECT_EQ(std::abs(rotation.determinant()), 1) << where << ": rotation with a determinant that is not +-1";
+    }
+
+    EXPECT_TRUE(present.count(keyOf(SKSeitzIntegerMatrix(SKRotationMatrix::identity, int3(0, 0, 0)))))
+        << where << ": the identity is missing";
+
+    // Closed under composition. Report the first failure rather than one per pair.
+    std::optional<std::pair<std::size_t, std::size_t>> notClosed;
+    for (std::size_t i = 0; i < elements.size() && !notClosed; ++i)
+    {
+      for (std::size_t j = 0; j < elements.size(); ++j)
+      {
+        if (!present.count(keyOf(elements[i] * elements[j])))
+        {
+          notClosed = std::make_pair(i, j);
+          break;
+        }
+      }
+    }
+    EXPECT_FALSE(notClosed.has_value()) << where << ": the operations are not closed under composition";
+  }
+}
+
+TEST(SpaceGroupDatabase, HexagonalSettingsOfRhombohedralGroupsCarryTheirCentringTranslations)
+{
+  // These seven are the only settings whose encoded string needs the row '-x+y+1/3',
+  // which is a single backslash, so they are the ones an escaping slip in the C++ source
+  // silently corrupts. Reading a CIF in any of them then gives a structure that is wrong
+  // in both the atom count and the atom positions, with no diagnostic.
+  const std::vector<std::pair<std::size_t, std::size_t>> hexagonalSettings = {
+      {433, 9}, {436, 18}, {444, 18}, {450, 18}, {452, 18}, {458, 36}, {460, 36}};
+
+  // (2/3, 1/3, 1/3) and (1/3, 2/3, 2/3), with a denominator of 24.
+  const std::vector<int3> centringTranslations = {int3(16, 8, 8), int3(8, 16, 16)};
+
+  for (const auto& [hallNumber, expectedOrder] : hexagonalSettings)
+  {
+    const SKSpaceGroupSetting& setting = SKSpaceGroupDataBase::spaceGroupData[hallNumber];
+    const std::string where = describe(hallNumber);
+
+    ASSERT_EQ(setting.qualifier().toStdString(), "H") << where;
+    ASSERT_EQ(setting.centring(), Centring::r) << where;
+    ASSERT_EQ(setting.order(), expectedOrder) << where;
+
+    const auto operations = setting.fullSeitzMatrices().operations;
+    ASSERT_EQ(operations.size(), expectedOrder) << where;
+
+    std::set<OperationKey> present;
+    for (const SKSeitzIntegerMatrix& element : operations)
+    {
+      present.insert(keyOf(element));
+    }
+
+    for (const int3& translation : centringTranslations)
+    {
+      EXPECT_TRUE(present.count(keyOf(SKSeitzIntegerMatrix(SKRotationMatrix::identity, translation))))
+          << where << ": the R-centring translation (" << translation.x << ", " << translation.y << ", "
+          << translation.z << ")/24 is not among the operations";
+    }
+  }
+}
+
+TEST(SpaceGroupDatabase, ExpandingAGeneralPositionGivesOneImagePerOperation)
+{
+  // A point in general position has as many distinct images as the group has operations.
+  // Rhombohedral R -3 m, the setting DDR is given in, is the case that matters most here.
+  const double3 generalPosition = double3(0.7267, 0.0511, 0.07);
+
+  for (std::size_t hallNumber = firstHallNumber; hallNumber <= lastHallNumber; ++hallNumber)
+  {
+    const SKSpaceGroupSetting& setting = SKSpaceGroupDataBase::spaceGroupData[hallNumber];
+    const std::vector<double3> positions = SKSpaceGroup(hallNumber).listOfSymmetricPositions(generalPosition);
+    EXPECT_EQ(positions.size(), setting.order()) << describe(hallNumber);
+  }
+}
+
+// A Hall number past the table is refused instead of read past the end of it.
+TEST(SpaceGroupDatabase, SettingOfAHallNumberPastTheTableIsRefused)
+{
+  EXPECT_NO_THROW(static_cast<void>(SKSpaceGroupDataBase::setting(530)));
+  EXPECT_THROW(static_cast<void>(SKSpaceGroupDataBase::setting(531)), std::out_of_range);
+}
+
+// The centring of a basis with two lattice points per cell (its columns the conventional axes in the primitive
+// basis) is the centring vector t with basis * t integer. The tests on single rows of the matrix took the A-centred
+// basis (0, 1, 0), (1, 1, 0), (1, 1, 2) for body centred and the A-centred (1, 0, 0), (1, 1, 0), (1, 1, 2) for no
+// centring.
+TEST(space_group_database, centring_of_a_skewed_basis_is_its_centring_vector)
+{
+  SKPointGroup pointGroup = SKPointGroup::pointGroupData[1];
+  EXPECT_EQ(pointGroup.computeCentering(SKTransformationMatrix(int3(0, 1, 0), int3(1, 1, 0), int3(1, 1, 2))),
+            Centring::a_face);
+  EXPECT_EQ(pointGroup.computeCentering(SKTransformationMatrix(int3(1, 0, 0), int3(1, 1, 0), int3(1, 1, 2))),
+            Centring::a_face);
+  // the standard forms
+  EXPECT_EQ(pointGroup.computeCentering(SKTransformationMatrix(int3(1, 1, 0), int3(-1, 1, 0), int3(0, 0, 1))),
+            Centring::c_face);
+  EXPECT_EQ(pointGroup.computeCentering(SKTransformationMatrix(int3(1, 0, 1), int3(0, 1, 0), int3(-1, 0, 1))),
+            Centring::b_face);
+  EXPECT_EQ(pointGroup.computeCentering(SKTransformationMatrix(int3(0, 1, 1), int3(1, 0, 1), int3(1, 1, 0))),
+            Centring::body);
+  // one axis doubled: no centring
+  EXPECT_EQ(pointGroup.computeCentering(SKTransformationMatrix(int3(1, 0, 0), int3(0, 1, 0), int3(0, 0, 2))),
+            Centring::none);
+}
+
+// The axis of an improper rotation is that of its proper part: the mirror m_z and the rotoinversion -4 about z have
+// the z axis. The eigenvector of eigenvalue 1 of the matrix itself is a direction in the mirror plane, and there is
+// none for -4.
+TEST(space_group_database, rotation_axis_of_an_improper_rotation_is_that_of_its_proper_part)
+{
+  const SKRotationMatrix mirror(int3(1, 0, 0), int3(0, 1, 0), int3(0, 0, -1));
+  const SKRotationMatrix rotoinversion(int3(0, -1, 0), int3(1, 0, 0), int3(0, 0, -1));
+  for (const SKRotationMatrix& m : {mirror, rotoinversion})
+  {
+    const int3 axis = m.rotationAxis();
+    EXPECT_EQ(axis.x, 0);
+    EXPECT_EQ(axis.y, 0);
+    EXPECT_EQ(std::abs(axis.z), 1);
+  }
+}
+

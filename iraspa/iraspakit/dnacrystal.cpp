@@ -1684,7 +1684,8 @@ double DNACrystal::computeVoidFractionAccelerated() const noexcept(false)
   double sumBoltzmannWeight = 0.0;
   for(const float &value: gridData)
   {
-    sumBoltzmannWeight += exp(-(1.0/298.0) * value);  // K_B  chosen as 1.0 (energy units are Kelvin)
+    // K_B  chosen as 1.0 (energy units are Kelvin); the exponent is held below the overflow of exp
+    sumBoltzmannWeight += exp(std::min(-(1.0/298.0) * double(value), 700.0));
   }
   return (double)sumBoltzmannWeight/(double)(size.x*size.y*size.z);
 }
@@ -1706,15 +1707,24 @@ double DNACrystal::computeNitrogenSurfaceAreaAccelerated() const noexcept(false)
 
   std::vector<float4> triangleData = SKComputeIsosurface::computeIsosurface(size, &gridData, isoValue);
 
+  // A triangle of the isosurface lies within one voxel, so it is no larger than twice the largest face of
+  // one: anything beyond that is no triangle of the surface (the limit was 1 A^2 whatever the voxel).
+  const double3 voxelA = unitCell * double3(1.0 / double(size.x), 0.0, 0.0);
+  const double3 voxelB = unitCell * double3(0.0, 1.0 / double(size.y), 0.0);
+  const double3 voxelC = unitCell * double3(0.0, 0.0, 1.0 / double(size.z));
+  const double largestPlausibleArea = 2.0 * std::max({double3::cross(voxelA, voxelB).length(),
+                                                      double3::cross(voxelB, voxelC).length(),
+                                                      double3::cross(voxelC, voxelA).length()});
+
   double totalArea=0.0;
-  for(size_t i=0; i<triangleData.size(); i+=9)
+  for(size_t i=0; i+8<triangleData.size(); i+=9)
   {
     double3 p1 = unitCell * double3(triangleData[i].x,triangleData[i].y,triangleData[i].z);
     double3 p2 = unitCell * double3(triangleData[i+3].x,triangleData[i+3].y,triangleData[i+3].z);
     double3 p3 = unitCell * double3(triangleData[i+6].x,triangleData[i+6].y,triangleData[i+6].z);
     double3 v = double3::cross(p2-p1,p3-p1);
     double area = 0.5 * v.length();
-    if(std::isfinite(area) && fabs(area) < 1.0 )
+    if(std::isfinite(area) && area < largestPlausibleArea)
     {
       totalArea += area;
     }
@@ -1735,7 +1745,8 @@ double DNACrystal::computeVoidFraction() const noexcept
   double sumBoltzmannWeight = 0.0;
   for(const float &value: gridData)
   {
-    sumBoltzmannWeight += exp(-(1.0/298.0) * value);  // K_B  chosen as 1.0 (energy units are Kelvin)
+    // K_B  chosen as 1.0 (energy units are Kelvin); the exponent is held below the overflow of exp
+    sumBoltzmannWeight += exp(std::min(-(1.0/298.0) * double(value), 700.0));
   }
   return (double)sumBoltzmannWeight/(double)(size.x*size.y*size.z);
 }
@@ -1754,15 +1765,24 @@ double DNACrystal::computeNitrogenSurfaceArea() const noexcept
 
   std::vector<float4> triangleData = SKComputeIsosurface::computeIsosurfaceCPUImplementation(size, &gridData, 0.0);
 
+  // A triangle of the isosurface lies within one voxel, so it is no larger than twice the largest face of
+  // one: anything beyond that is no triangle of the surface (the limit was 1 A^2 whatever the voxel).
+  const double3 voxelA = unitCell * double3(1.0 / double(size.x), 0.0, 0.0);
+  const double3 voxelB = unitCell * double3(0.0, 1.0 / double(size.y), 0.0);
+  const double3 voxelC = unitCell * double3(0.0, 0.0, 1.0 / double(size.z));
+  const double largestPlausibleArea = 2.0 * std::max({double3::cross(voxelA, voxelB).length(),
+                                                      double3::cross(voxelB, voxelC).length(),
+                                                      double3::cross(voxelC, voxelA).length()});
+
   double totalArea=0.0;
-  for(size_t i=0; i<triangleData.size(); i+=9)
+  for(size_t i=0; i+8<triangleData.size(); i+=9)
   {
     double3 p1 = unitCell * double3(triangleData[i].x,triangleData[i].y,triangleData[i].z);
     double3 p2 = unitCell * double3(triangleData[i+3].x,triangleData[i+3].y,triangleData[i+3].z);
     double3 p3 = unitCell * double3(triangleData[i+6].x,triangleData[i+6].y,triangleData[i+6].z);
     double3 v = double3::cross(p2-p1,p3-p1);
     double area = 0.5 * v.length();
-    if(std::isfinite(area) && fabs(area) < 1.0 )
+    if(std::isfinite(area) && area < largestPlausibleArea)
     {
       totalArea += area;
     }

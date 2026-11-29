@@ -50,13 +50,14 @@ public:
 private:
   SKComputeIsosurface();
   ~SKComputeIsosurface();
-  cl_program _program;
-  cl_kernel _constructHPLevelKernel;
-  cl_kernel _classifyCubesKernel;
-  cl_kernel _traverseHPKernel[10];
-  size_t _constructHPLevelKernelWorkGroupSize;
-  size_t _classifyCubesKernelWorkGroupSize;
-  size_t _traverseHPKernelWorkGroupSize[10];
+  // (nothing is made where there is no device: the handles say so rather than hold whatever was there)
+  cl_program _program = nullptr;
+  cl_kernel _constructHPLevelKernel = nullptr;
+  cl_kernel _classifyCubesKernel = nullptr;
+  cl_kernel _traverseHPKernel[10] = {};
+  size_t _constructHPLevelKernelWorkGroupSize = 0;
+  size_t _classifyCubesKernelWorkGroupSize = 0;
+  size_t _traverseHPKernelWorkGroupSize[10] = {};
   static std::string _marchingCubesKernel;
 
   static SKComputeIsosurface& getInstance()

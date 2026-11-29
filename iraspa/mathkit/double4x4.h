@@ -21,6 +21,7 @@
 
 #pragma once
 
+#include <ostream>
 #include "double3.h"
 #include "double4.h"
 #include "simd_quatd.h"
@@ -90,6 +91,8 @@ union double4x4
   static double4x4 AffinityMatrixToTransformationAroundArbitraryPoint(double4x4 m, double3 p);
   static double4x4 AffinityMatrixToTransformationAroundArbitraryPointWithTranslation(double4x4 m, double3 p, double3 t);
   static double4x4 Rotationdouble4x4FromQuaternion(simd_quatd q);
+
+  friend std::ostream& operator<<(std::ostream& out, const double4x4& v);
 };
 
 

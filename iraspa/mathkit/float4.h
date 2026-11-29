@@ -55,7 +55,7 @@ union float4
 
   float4 operator-() const {return float4(-this->x, -this->y, -this->z, -this->w);}
   float4& operator+=(const float4 &b) {this->x += b.x, this->y += b.y, this->z += b.z; this->w += b.w; return *this;}
-  float4& operator-=(const float4 &b) {this->x -= b.x, this->y -= b.y, this->z -= b.z; this->w += b.w; return *this;}
+  float4& operator-=(const float4 &b) {this->x -= b.x, this->y -= b.y, this->z -= b.z; this->w -= b.w; return *this;}
 };
 
 inline float4 operator+(const float4 &a, const float4 &b)

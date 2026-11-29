@@ -90,6 +90,7 @@ private:
   SpaceGroupStatus _spaceGroupFound = SpaceGroupStatus::notFound;
   std::optional<int> _spaceGroupHallNumber;
   int _spaceGroupITNumber = 0;
+  QString _spaceGroupHMSymbol{};
   std::vector<QString> _cifSymmetryOperationStrings{};
   std::vector<SKSeitzIntegerMatrix> _cifSymmetryOperations{};
   std::optional<QString> _creationDate;
@@ -153,6 +154,7 @@ private:
 
   static std::optional<QString> dictionaryValue(const std::map<QString,QString> &dictionary, const std::vector<QString> &keys);
   static std::optional<QString> normalizedChemicalElement(const std::optional<QString> &symbol);
+  static std::optional<QString> chemicalElementFromSiteLabel(const std::optional<QString> &label);
   static std::optional<double> parseCIFDouble(const std::optional<QString> &string);
   static bool isWaterResidue(const QString &residueName);
   static bool isSolventAgentResidue(const QString &residueName);

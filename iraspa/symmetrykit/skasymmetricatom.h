@@ -132,7 +132,7 @@ public:
     void setCopies(std::vector<std::shared_ptr<SKAtomCopy>> copies) {_copies = copies;}
 private:
     qint64 _versionNumber{2};
-    qint64 _asymmetricIndex;
+    qint64 _asymmetricIndex = 0;
     QString _displayName = QString("Default");
     double3 _position = double3(0,0,0);
     double _charge = 0;

@@ -31,6 +31,9 @@
 #include "skrotationalchangeofbasis.h"
 #include "skspacegroupdatabase.h"
 #include "sksymmetrycell.h"
+#include "skseitzmatrix.h"
+#include "skpointgroup.h"
+#include "skdefinitions.h"
 
 class SKSpaceGroup
 {
@@ -45,6 +48,7 @@ public:
      double3x3 rotationMatrix;
      std::vector<std::tuple<double3, int, double>> atoms;
      std::vector<std::tuple<double3, int, double>> asymmetricAtoms;
+     double symmetryPrecision;  // the precision the group was found at: the requested one, or a shrunken one
   };
 
   struct FoundNiggliCellInfo
@@ -75,13 +79,25 @@ public:
   static std::optional<int> HallNumberFromHMString(QString inputString);
   static std::optional<int> HallNumberFromSpaceGroupNumber(int);
   static std::optional<int> HallNumber(QString inputString);
-  static std::optional<FoundPrimitiveCellInfo> SKFindPrimitive(double3x3 unitCell, std::vector<std::tuple<double3, int, double>> atoms, bool allowPartialOccupancies, double symmetryPrecision);
-  static std::optional<FoundNiggliCellInfo> findNiggliCell(double3x3 unitCell, std::vector<std::tuple<double3, int, double> > atoms, bool allowPartialOccupancies, double symmetryPrecision);
-  static std::optional<FoundSpaceGroupInfo> findSpaceGroup(double3x3 unitCell, std::vector<std::tuple<double3, int, double> > atoms, bool allowPartialOccupancies, double symmetryPrecision);
+  static std::optional<SKSeitzMatrix> parseCifSymmetryOperation(QString expression);
+  static Centring centringFromHMString(QString hmString);
+  static std::optional<int> HallNumberFromSymmetryOperations(const std::vector<SKSeitzMatrix> &operations, double3x3 lattice, Centring centering,
+                                                             std::optional<int> internationalNumber = std::nullopt, double symmetryPrecision = 1e-2);
+  static std::optional<FoundPrimitiveCellInfo> SKFindPrimitive(double3x3 unitCell, const std::vector<std::tuple<double3, int, double>> &atoms, bool allowPartialOccupancies, double symmetryPrecision = 1e-2);
+  static std::optional<FoundNiggliCellInfo> findNiggliCell(double3x3 unitCell, const std::vector<std::tuple<double3, int, double> > &atoms, bool allowPartialOccupancies, double symmetryPrecision = 1e-2);
+  static std::optional<SKPointGroup> findPointGroupAtPrecision(double3x3 unitCell, const std::vector<std::tuple<double3, int, double> > &atoms, bool allowPartialOccupancies, double symmetryPrecision);
+  static std::optional<FoundSpaceGroupInfo> findSpaceGroupAtPrecision(double3x3 unitCell, const std::vector<std::tuple<double3, int, double> > &atoms, bool allowPartialOccupancies, double symmetryPrecision);
+  static std::optional<SKPointGroup> findPointGroup(double3x3 unitCell, const std::vector<std::tuple<double3, int, double> > &atoms, bool allowPartialOccupancies, double symmetryPrecision = 1e-2);
+  static std::optional<FoundSpaceGroupInfo> findSpaceGroup(double3x3 unitCell, const std::vector<std::tuple<double3, int, double> > &atoms, bool allowPartialOccupancies, double symmetryPrecision = 1e-2);
 
-  static SKSymmetryOperationSet findSpaceGroupSymmetry(double3x3 unitCell, std::vector<std::tuple<double3, int, double>> reducedAtoms, std::vector<std::tuple<double3, int, double>> atoms, SKPointSymmetrySet latticeSymmetries, bool allowPartialOccupancies, double symmetryPrecision);
-  static std::optional<std::pair<double3, SKRotationalChangeOfBasis>> matchSpaceGroup(int HallNumber, double3x3 lattice, Centring entering, std::vector<SKSeitzMatrix> seitzMatrices, double symmetryPrecision);
-  static std::optional<double3> getOriginShift(int HallNumber, Centring centering, SKRotationalChangeOfBasis changeOfBasis, std::vector<SKSeitzMatrix> seitzMatrices, double symmetryPrecision);
+  static SKSymmetryOperationSet findSpaceGroupSymmetry(double3x3 unitCell, const std::vector<std::tuple<double3, int, double>> &reducedAtoms, const std::vector<std::tuple<double3, int, double>> &atoms, SKPointSymmetrySet latticeSymmetries, bool allowPartialOccupancies, double symmetryPrecision = 1e-2);
+  static std::optional<std::pair<double3, SKRotationalChangeOfBasis>> matchSpaceGroup(int HallNumber, double3x3 lattice, Centring entering, const std::vector<SKSeitzMatrix> &seitzMatrices, double symmetryPrecision = 1e-2, bool fractionalPrecision = false);
+  static std::optional<double3> getOriginShift(int HallNumber, Centring centering, SKRotationalChangeOfBasis changeOfBasis, const std::vector<SKSeitzMatrix> &seitzMatrices, const double3x3 &metric, double symmetryPrecision);
+  /// With the precision as a tolerance on the fractional translations (operations as listed in a file).
+  static std::optional<double3> getOriginShift(int HallNumber, Centring centering, SKRotationalChangeOfBasis changeOfBasis, const std::vector<SKSeitzMatrix> &seitzMatrices, double symmetryPrecision = 1e-2)
+  {
+    return getOriginShift(HallNumber, centering, changeOfBasis, seitzMatrices, double3x3::identity(), symmetryPrecision);
+  }
 private:
   SKSpaceGroupSetting _spaceGroupSetting = SKSpaceGroupDataBase::spaceGroupData[1];
   std::optional<std::vector<SKSeitzIntegerMatrix>> _cifSymmetryOperations = std::nullopt;

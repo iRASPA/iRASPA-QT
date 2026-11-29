@@ -69,9 +69,10 @@ public:
 private:
   SKComputeEnergyGrid();
   ~SKComputeEnergyGrid();
-  cl_program _program;
-  cl_kernel _kernel;
-  size_t _workGroupSize;
+  // (nothing is made where there is no device: the handles say so rather than hold whatever was there)
+  cl_program _program = nullptr;
+  cl_kernel _kernel = nullptr;
+  size_t _workGroupSize = 0;
   static const char* _energyGridKernel;
 
   static SKComputeEnergyGrid& getInstance()

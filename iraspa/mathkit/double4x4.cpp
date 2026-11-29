@@ -40,8 +40,8 @@ double4x4 const double4x4::transpose(void)
 
   res.m11=m11; res.m12=m21; res.m13=m31; res.m14=m41;
   res.m21=m12; res.m22=m22; res.m23=m32; res.m24=m42;
-  res.m31=m13; res.m32=m32; res.m33=m33; res.m34=m43;
-  res.m41=m14; res.m42=m42; res.m43=m34; res.m44=m44;
+  res.m31=m13; res.m32=m23; res.m33=m33; res.m34=m43;
+  res.m41=m14; res.m42=m24; res.m43=m34; res.m44=m44;
 
   return res;
 }
@@ -229,6 +229,9 @@ double4x4 double4x4::Rotationdouble4x4FromQuaternion(simd_quatd q)
   double sqy = q.iy*q.iy;
   double sqz = q.iz*q.iz;
 
+  // the zero quaternion (a default-constructed one) is no rotation: the identity, and not 0 / 0 everywhere
+  if (sqx + sqy + sqz + sqw == 0.0) sqw = 1.0;
+
   // invs (inverse square length) is only required if quaternion is not already normalised
   double invs = 1 / (sqx + sqy + sqz + sqw);
   m.m11 = ( sqx - sqy - sqz + sqw)*invs ; // since sqw + sqx + sqy + sqz =1/invs*invs
@@ -261,10 +264,9 @@ double4x4 double4x4::Rotationdouble4x4FromQuaternion(simd_quatd q)
 
 std::ostream& operator<<(std::ostream& out, const double4x4& vec) // output
 {
-  out << vec.m11 <<  vec.m21 << vec.m31 << vec.m41;
-  out << vec.m12 <<  vec.m22 << vec.m32 << vec.m42;
-  out << vec.m13 <<  vec.m23 << vec.m33 << vec.m43;
-  out << vec.m14 <<  vec.m24 << vec.m34 << vec.m44;
+  out << vec.m11 << "," << vec.m21 << "," << vec.m31 << "," << vec.m41 << "," << vec.m12 << "," << vec.m22 << ","
+      << vec.m32 << "," << vec.m42 << "," << vec.m13 << "," << vec.m23 << "," << vec.m33 << "," << vec.m43 << ","
+      << vec.m14 << "," << vec.m24 << "," << vec.m34 << "," << vec.m44;
   return out;
 }
 

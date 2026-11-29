@@ -24,13 +24,14 @@
 
 std::ostream& operator<<(std::ostream& stream, const double2& vec)
 {
-  return stream << vec.x << vec.y;
+  return stream << vec.x << "," << vec.y;
 }
 
 
 std::istream& operator>>(std::istream& stream, double2& vec)
 {
-  return stream >> vec.x >> vec.y;
+  char separator{};
+  return stream >> vec.x >> separator >> vec.y;
 }
 
 QDataStream &operator<<(QDataStream &stream, const double2 &v)

@@ -22,6 +22,8 @@
 #pragma once
 
 #include <cmath>
+#include <istream>
+#include <ostream>
 
 union float2
 {
@@ -40,6 +42,9 @@ union float2
   {
     return v1.x*v2.x+v1.y*v2.y;
   }
+
+  friend std::ostream& operator<<(std::ostream& stream, const float2& vec);
+  friend std::istream& operator>>(std::istream& stream, float2& vec);
 };
 
 

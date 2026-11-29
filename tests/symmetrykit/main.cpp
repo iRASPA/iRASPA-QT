@@ -1,5 +1,8 @@
 #include <QTest>
 #include "tst_cifparser.h"
+#include "tst_raspa3regressions.h"
+#include "tst_cell.h"
+#include "tst_parsers.h"
 #include "tst_symmetrykitfindspacegroupnopartialoccupancies.h"
 #include "tst_symmetrykitfindspacegroup.h"
 #include "tst_symmetrykitfindpointgroupnopartialoccupancies.h"
@@ -13,6 +16,15 @@
 int main(int argc, char** argv)
 {
    int status = 0;
+
+   {
+      TestCell tc;
+      status |= QTest::qExec(&tc, argc, argv);
+   }
+   {
+      TestParsers tc;
+      status |= QTest::qExec(&tc, argc, argv);
+   }
 
    {
       CIFParser tc;
@@ -48,6 +60,11 @@ int main(int argc, char** argv)
    }
    {
       SmallestPrimitiveCell tc;
+      status |= QTest::qExec(&tc, argc, argv);
+   }
+
+   {
+      Raspa3Regressions tc;
       status |= QTest::qExec(&tc, argc, argv);
    }
 

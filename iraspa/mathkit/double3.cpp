@@ -35,40 +35,21 @@ double3 double3::normalise()
   return *this;
 }
 
-double3 double3::fract()
+double3 double3::normalized() const
 {
-  double3 s = double3(x,y,z);
-  s.x -= std::rint(x);
-  s.y -= std::rint(y);
-  s.z -= std::rint(z);
+  double magnitude = sqrt((x * x) + (y * y) + (z * z)) ;
 
-  if(s.x<0.0)
+  if (magnitude != 0)
   {
-    s.x += 1.0;
+    return double3(x / magnitude, y / magnitude, z / magnitude);
   }
-  if(s.x>1.0)
-  {
-    s.x -= 1.0;
-  }
+  return *this;
+}
 
-  if(s.y<0.0)
-  {
-    s.y += 1.0;
-  }
-  if(s.y>1.0)
-  {
-    s.y -= 1.0;
-  }
-
-  if(s.z<0.0)
-  {
-    s.z += 1.0;
-  }
-  if(s.z>1.0)
-  {
-    s.z -= 1.0;
-  }
-  return s;
+double3 double3::fract() const
+{
+  // one implementation: x - floor(x), with 1.0 (the rounding of a tiny negative x plus one) wrapped to 0.0
+  return double3::fract(*this);
 }
 
 double3 double3::randomVectorOnUnitSphere()

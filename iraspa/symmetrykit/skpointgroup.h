@@ -25,6 +25,8 @@
 #include <vector>
 #include <QString>
 #include <QDataStream>
+#include <optional>
+#include <map>
 #include "skrotationaloccurancetable.h"
 #include "skpointsymmetryset.h"
 #include "sktransformationmatrix.h"
@@ -43,6 +45,9 @@ public:
 
   SKPointGroup(SKRotationalOccuranceTable table, qint64 number, QString symbol, QString schoenflies, Holohedry holohedry, Laue laue, bool centrosymmetric, bool enantiomorphic);
   SKPointGroup(SKPointSymmetrySet set);
+  /// The point group whose rotation types occur as in 'set', or nothing when no point group does (the constructor
+  /// from a set leaves the number at 0 then, which callers took for a point group).
+  static std::optional<SKPointGroup> fromPointSymmetry(const SKPointSymmetrySet &set);
   static std::vector<SKPointGroup> pointGroupData;
 
   qint64 number() {return _number;}
@@ -58,7 +63,7 @@ public:
   int number() const {return _number;}
   Centring computeCentering(SKTransformationMatrix basis);
 
-  static std::optional<SKPointGroup> findPointGroup(double3x3 unitCell, std::vector<std::tuple<double3, int, double> > atoms, bool allowPartialOccupancies, double symmetryPrecision);
+  static std::optional<SKPointGroup> findPointGroup(double3x3 unitCell, const std::vector<std::tuple<double3, int, double> > &atoms, bool allowPartialOccupancies, double symmetryPrecision);
   SKTransformationMatrix computeBasisCorrection(SKTransformationMatrix basis, Centring &centering);
   const std::optional<SKTransformationMatrix> constructAxes(std::vector<SKRotationMatrix> rotations) const;
   const SKRotationalOccuranceTable &table() const {return _table;}

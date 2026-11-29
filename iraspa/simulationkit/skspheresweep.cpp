@@ -103,6 +103,211 @@ double geodesicTurnAngle(const double3 &pUnit, const double3 &tIn, const double3
   return std::atan2(sinTurn, cosTurn);
 }
 
+// ---------------------------------------------------------------------------------------------------------
+// The volume of the union of the balls, atom by atom (raspa3: diagrams/exact/union_volume).
+//
+// Each atom's share of the union is what its ball holds of its own power cell, and by the divergence theorem
+// with the field x - p_i that is a third of: its radius times its exposed area, plus, for every plane that
+// bounds its cell, the signed distance to the plane times the area of the face on it. A face is the disc in
+// which the plane cuts the ball, cut back by the other planes of the cell.
+
+struct Vec2
+{
+  double x{0.0};
+  double y{0.0};
+};
+
+double dot2(const Vec2 &a, const Vec2 &b) { return a.x * b.x + a.y * b.y; }
+double cross2(const Vec2 &a, const Vec2 &b) { return a.x * b.y - a.y * b.x; }
+
+// A plane bounding one atom's cell, as the direction of the neighbour that put it there and the signed
+// distance from the atom's centre to it (negative when the plane lies behind the centre).
+struct CellPlane
+{
+  double3 axis;
+  double distance{0.0};
+};
+
+// One of the lines a face is cut back by, in the two-dimensional frame of that face: the face keeps the
+// side where the inner product with `normal` is at most `offset`.
+struct CutLine
+{
+  Vec2 normal;
+  double offset{0.0};
+};
+
+// The sector of the disc between two directions, signed by the turn from the first to the second.
+double sectorArea(double radius, const Vec2 &from, const Vec2 &to)
+{
+  return 0.5 * radius * radius * std::atan2(cross2(from, to), dot2(from, to));
+}
+
+double triangleArea(const Vec2 &from, const Vec2 &to) { return 0.5 * cross2(from, to); }
+
+// The area swept from the origin as one edge of a polygon is traversed, counting only what is inside the
+// disc: a triangle where the edge runs inside the circle, and a sector where it runs outside. Summed over a
+// closed polygon the sweeps cancel except over the overlap, which is the area wanted.
+double sweptArea(double radius, const Vec2 &from, const Vec2 &to)
+{
+  const double radiusSquared = radius * radius;
+  const bool fromInside = dot2(from, from) <= radiusSquared;
+  const bool toInside = dot2(to, to) <= radiusSquared;
+  if (fromInside && toInside) return triangleArea(from, to);
+
+  // Where the edge crosses the circle: the roots of |from + s (to - from)|^2 = radius^2.
+  const Vec2 along{to.x - from.x, to.y - from.y};
+  const double quadratic = dot2(along, along);
+  if (quadratic < 1.0e-300) return 0.0; // a repeated vertex sweeps nothing
+  const double linear = 2.0 * dot2(from, along);
+  const double constant = dot2(from, from) - radiusSquared;
+  const double discriminant = linear * linear - 4.0 * quadratic * constant;
+
+  auto pointAt = [&](double t) { return Vec2{from.x + along.x * t, from.y + along.y * t}; };
+
+  if (fromInside || toInside)
+  {
+    // One end inside: there is exactly one crossing, and the other root lies outside [0, 1].
+    const double root = std::sqrt(std::max(0.0, discriminant));
+    const double crossing = fromInside ? (-linear + root) / (2.0 * quadratic) : (-linear - root) / (2.0 * quadratic);
+    const Vec2 meeting = pointAt(std::clamp(crossing, 0.0, 1.0));
+    return fromInside ? triangleArea(from, meeting) + sectorArea(radius, meeting, to)
+                      : sectorArea(radius, from, meeting) + triangleArea(meeting, to);
+  }
+
+  // Both ends outside: either the edge misses the circle, and the sweep is one sector, or it cuts across and
+  // the sweep is a sector, the chord, and a sector.
+  if (discriminant <= 0.0) return sectorArea(radius, from, to);
+  const double root = std::sqrt(discriminant);
+  const double first = (-linear - root) / (2.0 * quadratic);
+  const double second = (-linear + root) / (2.0 * quadratic);
+  if (second <= 0.0 || first >= 1.0) return sectorArea(radius, from, to);
+
+  const Vec2 entry = pointAt(std::max(0.0, first));
+  const Vec2 exit = pointAt(std::min(1.0, second));
+  return sectorArea(radius, from, entry) + triangleArea(entry, exit) + sectorArea(radius, exit, to);
+}
+
+// Whether a line has to be clipped against at all, given that only what falls inside the disc of radius
+// `discRadius` about the origin is ever asked for: a line that leaves the whole disc on the side it keeps
+// cannot change the area inside the disc, and one that leaves it all on the side it discards empties the face.
+enum class LineEffect
+{
+  cuts,
+  misses,
+  empties
+};
+
+LineEffect lineEffect(const CutLine &line, double discRadius)
+{
+  const double reach = discRadius * std::sqrt(dot2(line.normal, line.normal));
+  if (line.offset >= reach) return LineEffect::misses;
+  if (line.offset <= -reach) return LineEffect::empties;
+  return LineEffect::cuts;
+}
+
+// The polygon kept on one side of a line, by the usual convex clip. Which side a vertex is on is decided
+// once, in `sides`, and that one answer serves both edges the vertex belongs to.
+void clipToLine(std::vector<Vec2> &polygon, std::vector<Vec2> &scratch, std::vector<double> &sides, const CutLine &line)
+{
+  const std::size_t count = polygon.size();
+  sides.resize(count);
+  for (std::size_t i = 0; i < count; ++i)
+  {
+    sides[i] = dot2(line.normal, polygon[i]) - line.offset;
+  }
+
+  scratch.clear();
+  for (std::size_t i = 0; i < count; ++i)
+  {
+    const std::size_t j = (i + 1) % count;
+    const Vec2 &current = polygon[i];
+    const Vec2 &next = polygon[j];
+    const double here = sides[i];
+    const double there = sides[j];
+
+    if (here <= 0.0) scratch.push_back(current);
+    if ((here < 0.0 && there > 0.0) || (here > 0.0 && there < 0.0))
+    {
+      const double t = here / (here - there);
+      scratch.push_back(Vec2{current.x + (next.x - current.x) * t, current.y + (next.y - current.y) * t});
+    }
+  }
+  polygon.swap(scratch);
+}
+
+// The area of one face: the disc in which the plane cuts the atom, cut back by the other planes of the cell.
+// The disc is approached from outside, by cutting a square that contains it, so that a face no line touches
+// comes out as the whole disc.
+double faceArea(double discRadius, const std::vector<CutLine> &lines, std::vector<Vec2> &polygon,
+                std::vector<Vec2> &scratch, std::vector<double> &sides)
+{
+  const double corner = 2.0 * discRadius;
+  polygon.assign({Vec2{-corner, -corner}, Vec2{corner, -corner}, Vec2{corner, corner}, Vec2{-corner, corner}});
+  for (const CutLine &line : lines)
+  {
+    clipToLine(polygon, scratch, sides, line);
+    if (polygon.size() < 3) return 0.0;
+  }
+
+  double total = 0.0;
+  for (std::size_t i = 0; i < polygon.size(); ++i)
+  {
+    total += sweptArea(discRadius, polygon[i], polygon[(i + 1) % polygon.size()]);
+  }
+  return std::abs(total);
+}
+
+// The sum over the faces of one atom's cell of the signed distance to the face times its area.
+double distanceWeightedFaceArea(double radius, const std::vector<CellPlane> &planes)
+{
+  std::vector<CutLine> lines;
+  std::vector<Vec2> polygon;
+  std::vector<Vec2> scratch;
+  std::vector<double> sides;
+
+  double total = 0.0;
+  for (std::size_t j = 0; j < planes.size(); ++j)
+  {
+    const CellPlane &face = planes[j];
+
+    // A frame in the plane of the face. Which pair of perpendicular directions is used cannot matter, an
+    // area being what is asked for.
+    double3 helper = (std::abs(face.axis.x) < 0.9) ? double3(1.0, 0.0, 0.0) : double3(0.0, 1.0, 0.0);
+    double3 first = double3::cross(helper, face.axis);
+    first = first / first.length();
+    double3 second = double3::cross(face.axis, first);
+
+    const double discRadius = std::sqrt(std::max(0.0, radius * radius - face.distance * face.distance));
+
+    lines.clear();
+    bool empty = false;
+    for (std::size_t k = 0; k < planes.size() && !empty; ++k)
+    {
+      if (k == j) continue;
+      const CellPlane &other = planes[k];
+      CutLine line;
+      line.normal = Vec2{double3::dot(first, other.axis), double3::dot(second, other.axis)};
+      line.offset = other.distance - face.distance * double3::dot(face.axis, other.axis);
+
+      switch (lineEffect(line, discRadius))
+      {
+        case LineEffect::misses:
+          break;
+        case LineEffect::empties:
+          empty = true;
+          break;
+        case LineEffect::cuts:
+          lines.push_back(line);
+          break;
+      }
+    }
+    if (empty) continue;
+
+    total += face.distance * faceArea(discRadius, lines, polygon, scratch, sides);
+  }
+  return total;
+}
+
 std::vector<SKSphereSweep::Ball> buildActiveBalls(
     const std::vector<std::pair<double3, double>> &atoms,
     const double3x3 &lattice,
@@ -262,6 +467,20 @@ SKSphereSweep::Decomposition SKSphereSweep::compute(
       double d2 = double3::dot(diff, diff);
       double d = std::sqrt(d2);
 
+      if (d < 1e-12)
+      {
+        // Another sphere sitting exactly on this one: a larger one covers all of it, a smaller one nothing,
+        // and one of the same size is a duplicate in the input that no geometry can tell apart from this one.
+        // The surface is counted once, on the one of the two with the lower index (both were buried before,
+        // each under the other).
+        if (rj > ri || (rj == ri && static_cast<int>(j) < i))
+        {
+          completelySubmerged = true;
+          break;
+        }
+        continue;
+      }
+
       if (d >= ri + rj - 1e-12) continue;
 
       if (d <= rj - ri + 1e-12)
@@ -300,6 +519,88 @@ SKSphereSweep::Decomposition SKSphereSweep::compute(
     {
       result.atomFaces.push_back(std::move(face));
       continue;
+    }
+
+    // A neighbour hidden by another sitting exactly on it (one of the same size with the lower index) cuts
+    // the very same circle as that one. Only one of the two is a neighbour: with both, every exposed arc of
+    // the circle was traced twice, the points of the one circle lying on the surface of the other sphere and
+    // not inside it.
+    {
+      std::vector<bool> hidden(neighborBalls.size(), false);
+      bool anyHidden = false;
+      for (std::size_t a = 0; a < neighborBalls.size(); ++a)
+      {
+        const Ball &ba = balls[static_cast<std::size_t>(neighborBalls[a])];
+        for (std::size_t b = 0; b < a; ++b)
+        {
+          if (hidden[b]) continue;
+          const Ball &bb = balls[static_cast<std::size_t>(neighborBalls[b])];
+          if (bb.radius != ba.radius) continue;
+          double3 separation = bb.center - ba.center;
+          if (double3::dot(separation, separation) < 1.0e-24)
+          {
+            hidden[a] = true;
+            anyHidden = true;
+            break;
+          }
+        }
+      }
+      // Spheres with their centres on one line can all pass through one circle, and then this sphere cannot
+      // tell them apart by their caps. Seen from one end of such a line every one of them cuts the same cap,
+      // and of those only the farthest is a real neighbour; seen from the middle, the two sides cut
+      // complementary caps and between them cover the sphere (raspa3: eachCapCoveringAtom).
+      constexpr double sameCircleTolerance = 1.0e-12;
+      for (std::size_t a = 0; a < circles.size() && !completelySubmerged; ++a)
+      {
+        if (hidden[a]) continue;
+        for (std::size_t b = a + 1; b < circles.size(); ++b)
+        {
+          if (hidden[b]) continue;
+          const CircleOnSphere &first = circles[a];
+          const CircleOnSphere &second = circles[b];
+          if (first.cosAlpha + second.cosAlpha <= sameCircleTolerance)
+          {
+            double3 opposite = first.axisUnit + second.axisUnit;
+            if (double3::dot(opposite, opposite) < sameCircleTolerance * sameCircleTolerance)
+            {
+              completelySubmerged = true;
+              break;
+            }
+          }
+          if (std::abs(first.cosAlpha - second.cosAlpha) < sameCircleTolerance)
+          {
+            double3 apart = first.axisUnit - second.axisUnit;
+            if (double3::dot(apart, apart) < sameCircleTolerance * sameCircleTolerance)
+            {
+              double firstDistance = (first.otherCenter - bi.center).length();
+              double secondDistance = (second.otherCenter - bi.center).length();
+              bool firstIsNearer = firstDistance < secondDistance || (firstDistance == secondDistance && a > b);
+              hidden[firstIsNearer ? a : b] = true;
+              anyHidden = true;
+              if (firstIsNearer) break;
+            }
+          }
+        }
+      }
+      if (completelySubmerged)
+      {
+        result.atomFaces.push_back(std::move(face));
+        continue;
+      }
+
+      if (anyHidden)
+      {
+        std::vector<CircleOnSphere> keptCircles;
+        std::vector<int> keptBalls;
+        for (std::size_t a = 0; a < neighborBalls.size(); ++a)
+        {
+          if (hidden[a]) continue;
+          keptCircles.push_back(circles[a]);
+          keptBalls.push_back(neighborBalls[a]);
+        }
+        circles.swap(keptCircles);
+        neighborBalls.swap(keptBalls);
+      }
     }
 
     if (circles.empty())
@@ -617,8 +918,6 @@ SKSphereSweep::Decomposition SKSphereSweep::compute(
     };
 
     double sumCurvatureIntegral = 0.0;
-    double sumWedgeCircles = 0.0;
-    double sumCapVolumeTerms = 0.0;
 
     for (const auto &cyc : cycleArcIndices)
     {
@@ -647,23 +946,6 @@ SKSphereSweep::Decomposition SKSphereSweep::compute(
           sumCurvatureIntegral += turn;
         }
 
-        double h = c.planeOffset;
-        double rho = c.circleRadius;
-        double capSliceArea = 0.5 * rho * rho * dTheta;
-        if (da.startVertex >= 0 && da.endVertex >= 0 && m >= 2)
-        {
-          double3 pStart = vertices[static_cast<std::size_t>(da.startVertex)].position - c.center3D;
-          double3 pEnd = vertices[static_cast<std::size_t>(da.endVertex)].position - c.center3D;
-          double triSigned = 0.5 * double3::dot(c.axisUnit, double3::cross(pEnd, pStart));
-          capSliceArea -= triSigned;
-        }
-        double capSliceVolume = (1.0 / 3.0) * h * capSliceArea;
-        sumCapVolumeTerms += capSliceVolume;
-
-        double d = (c.otherCenter - bi.center).length();
-        double wedgeFactor = 0.5 * d * h * (rho * rho) * dTheta / 3.0;
-        sumWedgeCircles += wedgeFactor;
-
         Arc arcOut;
         arcOut.otherBall = da.otherBall;
         arcOut.otherImage = da.otherImage;
@@ -677,7 +959,11 @@ SKSphereSweep::Decomposition SKSphereSweep::compute(
       face.cycles.push_back(std::move(cycleOut));
     }
 
-    double baseOmega = std::fmod(sumCurvatureIntegral, 2.0 * M_PI);
+    // Gauss-Bonnet for the exposed region: its solid angle is 2 pi times its Euler characteristic less the
+    // geodesic curvature of its boundary and the turns at its corners, so it is the negative of the sum that
+    // is taken modulo 2 pi. (The sum itself was taken, which is the solid angle of what is covered: a sphere
+    // cut by one cap came out with the area of the cap, or of the cap and a hemisphere.)
+    double baseOmega = std::fmod(-sumCurvatureIntegral, 2.0 * M_PI);
     if (baseOmega < 0.0) baseOmega += 2.0 * M_PI;
 
     double omegaCandidateA = baseOmega;
@@ -710,26 +996,18 @@ SKSphereSweep::Decomposition SKSphereSweep::compute(
 
     face.solidAngle = omega;
     face.area = ri * ri * omega;
-    face.volumeWedge = (ri * face.area) / 3.0 - sumWedgeCircles;
-
-    double polygonPyramidTerm = 0.0;
-    for (const auto &cyc : cycleArcIndices)
+    // The atom's share of the volume of the union: what its ball holds of its own power cell (raspa3:
+    // unionOfBallsVolume). Every plane that cuts the atom bounds its cell there; they are the caps of the
+    // sphere seen edge-on. (The two estimates that stood here were a cone term subtracted where it is added,
+    // and a "wedge" term that was not a volume at all; both now carry the one exact value.)
     {
-      if (cyc.size() < 3) continue;
-      int v0 = arcs[static_cast<std::size_t>(cyc[0])].startVertex;
-      double3 u0 = (vertices[static_cast<std::size_t>(v0)].position - bi.center) / ri;
-      for (std::size_t k = 1; k + 1 < cyc.size(); ++k)
+      std::vector<CellPlane> planes;
+      planes.reserve(circles.size());
+      for (const CircleOnSphere &c : circles)
       {
-        int v1 = arcs[static_cast<std::size_t>(cyc[k])].startVertex;
-        int v2 = arcs[static_cast<std::size_t>(cyc[k + 1])].startVertex;
-        double3 u1 = (vertices[static_cast<std::size_t>(v1)].position - bi.center) / ri;
-        double3 u2 = (vertices[static_cast<std::size_t>(v2)].position - bi.center) / ri;
-        polygonPyramidTerm += (ri * ri * ri / 6.0) * double3::dot(u0, double3::cross(u1, u2));
+        planes.push_back(CellPlane{c.axisUnit, c.planeOffset});
       }
-    }
-    face.volumeDirect = (ri * face.area) / 3.0 - sumCapVolumeTerms + polygonPyramidTerm;
-    if (std::abs(face.volumeDirect - face.volumeWedge) > 0.1 * ri * ri * ri)
-    {
+      face.volumeWedge = (ri * face.area + distanceWeightedFaceArea(ri, planes)) / 3.0;
       face.volumeDirect = face.volumeWedge;
     }
 

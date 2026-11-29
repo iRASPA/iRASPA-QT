@@ -22,6 +22,8 @@
 #pragma once
 
 #include <cmath>
+#include <istream>
+#include <ostream>
 #include <QDataStream>
 
 union double2
@@ -40,6 +42,9 @@ union double2
   {
     return v1.x*v2.x+v1.y*v2.y;
   }
+
+  friend std::ostream& operator<<(std::ostream& stream, const double2& vec);
+  friend std::istream& operator>>(std::istream& stream, double2& vec);
 
   friend QDataStream &operator<<(QDataStream &, const double2 &);
   friend QDataStream &operator>>(QDataStream &, double2 &);

@@ -50,14 +50,21 @@ simd_quatd simd_quatd::smallRandomQuaternion(double angleRange)
 
 simd_quatd simd_quatd::fromAxisAngle(double angle, double3 axis)
 {
+  // a rotation about the direction of 'axis' (normalised: a non-unit axis used to give a quaternion that is no
+  // rotation); about the zero axis (coincident points that were to define it) there is no rotation: the identity
+  const double lengthSquared = double3::dot(axis, axis);
+  if (lengthSquared == 0.0) return simd_quatd(0.0, 0.0, 0.0, 1.0);
+  if (lengthSquared != 1.0) axis = axis / std::sqrt(lengthSquared);
   double s = std::sin(0.5*angle);
   return simd_quatd(std::cos(0.5*angle), s * axis);
 }
 
-simd_quatd simd_quatd::normalized()
+simd_quatd simd_quatd::normalized() const
 {
-  double inv_length = 1.0/sqrt(r*r + ix*ix + iy*iy + iz*iz);
-  return simd_quatd(inv_length * ix, inv_length * iy, inv_length * iz, inv_length * r);
+  // the zero quaternion stays zero, as a zero double3 does under 'normalized()', instead of becoming NaN
+  double length = sqrt(r*r + ix*ix + iy*iy + iz*iz);
+  if (length == 0.0) return *this;
+  return simd_quatd(ix / length, iy / length, iz / length, r / length);
 }
 
 simd_quatd::simd_quatd(double3 EulerAngles)
@@ -83,6 +90,8 @@ double3 simd_quatd::EulerAngles()
   double sqy  = iy * iy;
   double sqz  = iz * iz;
   double unit = sqx + sqy + sqz + sqw;  // if normalised is one, otherwise is correction factor
+  // the zero quaternion has no orientation: zero angles rather than the NaN of asin(0 / 0)
+  if (unit == 0.0) return double3(0.0, 0.0, 0.0);
   double test = ix * iy + iz * r;
   if (test > 0.49999*unit)
   {

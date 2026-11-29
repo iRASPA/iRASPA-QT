@@ -93,11 +93,14 @@ SKRotationMatrix::RotationType SKRotationMatrix::type() const
 
 int3 SKRotationMatrix::rotationAxis() const
 {
-  // rotation axis is the eigenvector with eigenvalue lambda==1
+  // rotation axis is the eigenvector with eigenvalue lambda==1 of the proper rotation (as orthogonalToAxisDirection):
+  // an improper one (a rotoinversion, a mirror) has the axis as eigenvector of eigenvalue -1, and gave no axis (-3, -4,
+  // -6) or a direction in the mirror plane
+  const SKRotationMatrix properRotation = this->proper();
   for (size_t i=0;i<SKRotationMatrix::allPossibleRotationAxes.size();i++)
   {
     int3 axis = SKRotationMatrix::allPossibleRotationAxes[i];
-    if((this->int3x3 * axis) == axis)
+    if((properRotation.int3x3 * axis) == axis)
     {
       return axis;
     }
@@ -125,7 +128,9 @@ std::vector<int3> SKRotationMatrix::orthogonalToAxisDirection(int rotationOrder)
   SKRotationMatrix sumRot = SKRotationMatrix::identity;
   SKRotationMatrix rot = SKRotationMatrix::identity;
 
-  for(int i=0;i<rotationOrder-1;i++)
+  // the sum of the first rotationOrder powers (the identity included): rotationOrder - 1 further terms, and none
+  // for an order of zero or one
+  for(int i=1;i<rotationOrder;i++)
   {
     rot = rot * properRotation;
     sumRot = sumRot + rot;

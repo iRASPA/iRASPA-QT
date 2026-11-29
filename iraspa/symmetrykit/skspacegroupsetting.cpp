@@ -22,6 +22,7 @@
 #include "skspacegroupsetting.h"
 #include <iostream>
 #include <cassert>
+#include <algorithm>
 #include "skpointgroup.h"
 
 SKSpaceGroupSetting::SKSpaceGroupSetting(qint64 number, qint64 spaceGroupNumber, qint64 order, char ext, QString qualifier, QString HM, QString Hall,
@@ -103,46 +104,20 @@ std::ostream& operator<<(std::ostream& os, const SKSpaceGroupSetting& setting)
 
 SKIntegerSymmetryOperationSet SKSpaceGroupSetting::fullSeitzMatrices() const
 {
-  assert(_encodedSeitz.size() % 3 == 0);
   return SKIntegerSymmetryOperationSet(SKSeitzIntegerMatrix::SeitzMatrices(_encodedSeitz));
 }
 
+// The rotation parts of the setting's operations, each once and with a zero translation: the point-group
+// operations in the setting's basis (48 for F d -3 m, whose 192 operations are these times the 4 centring
+// translations). It used to return the encoded operations with their translations, doubled for centrosymmetric
+// groups with inverted copies, under this name.
 std::vector<SKSeitzIntegerMatrix> SKSpaceGroupSetting::SeitzMatricesWithoutTranslation() const
 {
-  assert(_encodedSeitz.size() % 3 == 0);
-  assert(_encodedSeitz.size()>0);
-
-  bool centrosymmetric = SKPointGroup::pointGroupData[_pointGroupNumber].centrosymmetric();
-  size_t m = _encodedSeitz.size()/3;
-
-  size_t size = centrosymmetric ? 2 * m : m;
-  std::vector<int3> translationVectors = _latticeTranslations;
-  std::vector<SKSeitzIntegerMatrix> matrices = std::vector<SKSeitzIntegerMatrix>();
-  matrices.resize(size);
-
-  for(size_t i=0;i<m;i++)
+  std::vector<SKSeitzIntegerMatrix> rotations{};
+  for (const SKSeitzIntegerMatrix& operation : SKSeitzIntegerMatrix::SeitzMatrices(_encodedSeitz))
   {
-    char x = _encodedSeitz[3 * i];
-    char y = _encodedSeitz[3 * i + 1];
-    char z = _encodedSeitz[3 * i + 2];
-
-    matrices[i] = SKSeitzIntegerMatrix(x,y,z);
+    const SKSeitzIntegerMatrix rotation(operation.rotation, int3(0, 0, 0));
+    if (std::find(rotations.begin(), rotations.end(), rotation) == rotations.end()) rotations.push_back(rotation);
   }
-
-  if (centrosymmetric)
-  {
-    for(size_t i=0;i<m;i++)
-    {
-      char x = _encodedSeitz[3 * i];
-      char y = _encodedSeitz[3 * i + 1];
-      char z = _encodedSeitz[3 * i + 2];
-
-      SKSeitzIntegerMatrix seitz = SKSeitzIntegerMatrix(x,y,z);
-
-      int3 translation = seitz.translation + seitz.rotation * _inversionCenter;
-      matrices[m+i] = SKSeitzIntegerMatrix(-seitz.rotation, translation);
-    }
-  }
-
-  return matrices;
+  return rotations;
 }

@@ -42,7 +42,12 @@ class SKPOSCARParser: public SKParser
 {
 public:
   SKPOSCARParser(QUrl url, bool onlyAsymmetricUnitCell, bool asMolecule, CharacterSet charactersToBeSkipped);
+  SKPOSCARParser(QString content, bool onlyAsymmetricUnitCell, bool asMolecule, CharacterSet charactersToBeSkipped);
   void startParsing() noexcept(false) override final;
+
+  // The cell and the atoms of a POSCAR, read into 'frame'. The CHGCAR, LOCPOT and ELFCAR files start with the same
+  // block, and their parsers read it with this.
+  static void parseStructure(Scanner &scanner, const std::shared_ptr<SKStructure> &frame) noexcept(false);
 private:
   Scanner _scanner;
   [[maybe_unused]] bool _proteinOnlyAsymmetricUnitCell;

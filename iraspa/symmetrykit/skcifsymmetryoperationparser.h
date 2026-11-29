@@ -34,6 +34,4 @@ class SKCIFSymmetryOperationParser
 public:
   static std::optional<SKSeitzIntegerMatrix> parse(const QString &xyz);
   static std::optional<std::vector<SKSeitzIntegerMatrix>> parseOperations(const std::vector<QString> &xyzStrings);
-private:
-  static std::optional<std::pair<int3, double>> parseComponent(const QString &rawInput);
 };

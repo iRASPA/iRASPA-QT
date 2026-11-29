@@ -25,6 +25,7 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <vector>
 
 #include <QDebug>
 #include <QString>
@@ -36,7 +37,27 @@ constexpr uint32_t kVoidWorkgroupSize = 256;
 struct VoidPushConstants
 {
   int32_t numberOfVoxels;
+  float exponentCeiling;
+  float logShift;
 };
+
+// Each Boltzmann weight is held below e^700 (a well deeper than 700 kT is no real framework), which is also
+// where exp overflows in double precision.
+constexpr double kExponentCeiling = 700.0;
+constexpr double kBeta = 1.0 / 298.0;
+
+// What is made on the device is released on leaving, by a return or a throw (it was released by hand at the
+// end only, and an error on the way left it on the device). Destroying a buffer twice is harmless.
+struct BufferScope
+{
+  SKVulkan &vulkan;
+  std::vector<SKVulkanBuffer *> held;
+  ~BufferScope()
+  {
+    for (SKVulkanBuffer *buffer : held) vulkan.destroyBuffer(*buffer);
+  }
+};
+
 } // namespace
 
 SKComputeVoidFraction::SKComputeVoidFraction()
@@ -169,9 +190,11 @@ double SKComputeVoidFraction::ComputeVoidFractionCPU(std::vector<float> *voxels)
   double fraction = 0.0;
   for (float value : *voxels)
   {
-    fraction += std::exp(-(1.0 / 298.0) * double(value));
+    // held below the overflow of exp
+    fraction += std::exp(std::min(-kBeta * double(value), kExponentCeiling));
   }
-  return fraction / (128.0 * 128.0 * 128.0);
+  // the average is over the points that were summed, whatever the size of the grid
+  return fraction / double(voxels->size());
 }
 
 double SKComputeVoidFraction::ComputeVoidFractionGPU(std::vector<float> *voxels)
@@ -180,6 +203,23 @@ double SKComputeVoidFraction::ComputeVoidFractionGPU(std::vector<float> *voxels)
   {
     return 0.0;
   }
+  // the device kernel indexes the grid with a 32-bit int
+  if (voxels->size() > static_cast<std::size_t>(std::numeric_limits<int32_t>::max()))
+  {
+    throw std::runtime_error("SKComputeVoidFraction: the grid has more voxels than the device kernel can index");
+  }
+
+  // Each weight is held below e^700, as on the CPU, and not below e^80: a float holds no more than e^88.7, so
+  // a field whose deepest point is beyond e^80 has its weights summed relative to that point, e^(-beta U - shift),
+  // and the shift put back in double precision at the end. Where no point is that deep the shift is nought
+  // and the weights are what they always were.
+  double largestExponent = 0.0;
+  for (float value : *voxels)
+  {
+    const double exponent = -kBeta * double(value);
+    if (std::isfinite(exponent)) largestExponent = std::max(largestExponent, exponent);
+  }
+  const double logShift = largestExponent > 80.0 ? std::min(largestExponent, kExponentCeiling) : 0.0;
 
   SKVulkan &vulkan = SKVulkan::getInstance();
   vulkan.resetDescriptorPool();
@@ -189,8 +229,11 @@ double SKComputeVoidFraction::ComputeVoidFractionGPU(std::vector<float> *voxels)
   std::vector<float> partialSums(groupCount, 0.0f);
 
   const VkMemoryPropertyFlags hostVisible = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-  SKVulkanBuffer inputBuffer = vulkan.createBuffer(sizeof(float) * voxels->size(), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, hostVisible);
-  SKVulkanBuffer reductionBuffer = vulkan.createBuffer(sizeof(float) * partialSums.size(), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, hostVisible);
+  SKVulkanBuffer inputBuffer;
+  SKVulkanBuffer reductionBuffer;
+  BufferScope scope{vulkan, {&inputBuffer, &reductionBuffer}};
+  inputBuffer = vulkan.createBuffer(sizeof(float) * voxels->size(), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, hostVisible);
+  reductionBuffer = vulkan.createBuffer(sizeof(float) * partialSums.size(), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, hostVisible);
   vulkan.writeBuffer(inputBuffer, voxels->data(), inputBuffer.size);
   vulkan.writeBuffer(reductionBuffer, partialSums.data(), reductionBuffer.size);
 
@@ -211,6 +254,8 @@ double SKComputeVoidFraction::ComputeVoidFractionGPU(std::vector<float> *voxels)
 
   VoidPushConstants push{};
   push.numberOfVoxels = int32_t(numberOfVoxels);
+  push.exponentCeiling = float(kExponentCeiling);
+  push.logShift = float(logShift);
 
   VkCommandBuffer commandBuffer = vulkan.beginCommands();
   vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, _pipeline);
@@ -228,5 +273,6 @@ double SKComputeVoidFraction::ComputeVoidFractionGPU(std::vector<float> *voxels)
   {
     fraction += double(value);
   }
-  return fraction / (128.0 * 128.0 * 128.0);
+  // (the shift put back on the average, at most e^700, and not on the sum, which could pass what a double holds)
+  return (fraction / double(voxels->size())) * std::exp(logShift);
 }
