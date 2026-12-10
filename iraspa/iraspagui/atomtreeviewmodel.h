@@ -44,7 +44,9 @@ public:
   {
     IsRibbonHierarchyGroupRole = Qt::UserRole + 1,
     GroupAtomsVisibilityRole = Qt::UserRole + 2,
-    GroupRibbonVisibilityRole = Qt::UserRole + 3
+    GroupRibbonVisibilityRole = Qt::UserRole + 3,
+    AtomColorRole = Qt::UserRole + 4,
+    HasColorOverrideRole = Qt::UserRole + 5
   };
 
   static char mimeType[];

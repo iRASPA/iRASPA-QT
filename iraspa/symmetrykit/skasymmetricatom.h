@@ -26,6 +26,7 @@
 #include <unordered_set>
 #include <mathkit.h>
 #include <type_traits>
+#include <optional>
 #include <foundationkit.h>
 #include "skbond.h"
 #include "skatomcopy.h"
@@ -78,6 +79,8 @@ public:
 
     QColor color() {return _color;}
     void setColor(QColor color) {_color = color;}
+    std::optional<QColor> colorOverride() const {return _colorOverride;}
+    void setColorOverride(std::optional<QColor> color) {_colorOverride = color;}
     double drawRadius() {return _drawRadius;}
     void setDrawRadius(double radius) {_drawRadius = radius;}
 
@@ -131,7 +134,7 @@ public:
     std::vector<std::shared_ptr<SKAtomCopy>>& copies()  {return _copies;}
     void setCopies(std::vector<std::shared_ptr<SKAtomCopy>> copies) {_copies = copies;}
 private:
-    qint64 _versionNumber{2};
+    qint64 _versionNumber{3};
     qint64 _asymmetricIndex = 0;
     QString _displayName = QString("Default");
     double3 _position = double3(0,0,0);
@@ -140,6 +143,7 @@ private:
     QString _uniqueForceFieldName;
     qint64 _elementIdentifier = 0;
     QColor _color = QColor(0,255,0,255);
+    std::optional<QColor> _colorOverride = std::nullopt;
     double _drawRadius = 1.0;
     double _bondDistanceCriteria = 1.0;
     double2 _potentialParameters = double2(0.0,0.0);

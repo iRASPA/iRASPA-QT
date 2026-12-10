@@ -140,6 +140,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent),
 
   // copnnect the appearance tab
   QObject::connect(ui->appearanceTreeWidget, &AppearanceTreeWidgetController::rendererReloadData,ui->stackedRenderers, &RenderStackedWidget::reloadRenderData);
+  QObject::connect(ui->appearanceTreeWidget, &AppearanceTreeWidgetController::rendererReloadData,ui->atomTreeView, &AtomTreeView::reloadAtomColors);
   QObject::connect(ui->appearanceTreeWidget, &AppearanceTreeWidgetController::rendererReloadStructureUniforms,ui->stackedRenderers, &RenderStackedWidget::reloadStructureUniforms);
   QObject::connect(ui->appearanceTreeWidget, &AppearanceTreeWidgetController::rendererReloadAmbientOcclusionData,ui->stackedRenderers, &RenderStackedWidget::reloadAmbientOcclusionData);
   QObject::connect(ui->appearanceTreeWidget, &AppearanceTreeWidgetController::redrawRenderer,ui->stackedRenderers, &RenderStackedWidget::redraw);
@@ -176,6 +177,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent),
   QObject::connect(this, &MainWindow::invalidateCachedAmbientOcclusionTextures, ui->stackedRenderers, &RenderStackedWidget::invalidateCachedAmbientOcclusionTextures);
   QObject::connect(this, &MainWindow::invalidateCachedIsoSurfaces, ui->stackedRenderers, &RenderStackedWidget::invalidateCachedIsoSurfaces);
   QObject::connect(this, &MainWindow::rendererReloadData, ui->stackedRenderers, &RenderStackedWidget::reloadRenderData);
+  QObject::connect(this, &MainWindow::rendererReloadData, ui->atomTreeView, &AtomTreeView::reloadAtomColors);
 
   QObject::connect(ui->addProjectToolButton, &QToolButton::pressed,ui->projectTreeView, &ProjectTreeView::addProjectStructure);
   QObject::connect(ui->removeProjectToolButton, &QToolButton::pressed,ui->projectTreeView, &ProjectTreeView::deleteSelection);

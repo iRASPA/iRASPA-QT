@@ -31,6 +31,7 @@ class QtSegmentControl;
 
 /// Draws an Atoms/Ribbon segmented control (matching Cocoa's NSSegmentedControl with trackingMode
 /// selectAny) for ribbon-hierarchy group rows. All other rows keep the single visibility check.
+/// Atom rows show a dot with the atom color in front of the name.
 class AtomTreeViewRibbonVisibilityStyledItemDelegate: public QStyledItemDelegate
 {
   Q_OBJECT
@@ -43,11 +44,18 @@ public:
   bool editorEvent(QEvent *event, QAbstractItemModel *model, const QStyleOptionViewItem &option, const QModelIndex &index) override final;
   bool helpEvent(QHelpEvent *event, QAbstractItemView *view, const QStyleOptionViewItem &option, const QModelIndex &index) override final;
 
+  static bool showsColorDot(const QModelIndex &index);
+  QRect colorDotRect(const QStyleOptionViewItem &option, const QModelIndex &index) const;
+
+protected:
+  void initStyleOption(QStyleOptionViewItem *option, const QModelIndex &index) const override;
+
 private:
   static bool showsDualVisibility(const QModelIndex &index);
   static int visibilityRole(int segment);
   QRect segmentControlRect(const QStyleOptionViewItem &option) const;
   void syncSegmentControl(const QModelIndex &index, const QStyleOptionViewItem &option) const;
+  void paintColorDot(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const;
 
   mutable QtSegmentControl *_segmentControl;
 };

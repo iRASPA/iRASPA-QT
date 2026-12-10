@@ -212,6 +212,7 @@ public:
   void setRepresentationStyle(RepresentationStyle style, const SKColorSets &colorSets) override;
   void setAtomEdgeCueing(RKEdgeCueing value) override {_atomEdgeCueing = value;}
   void setRepresentationColorSchemeIdentifier(const QString colorSchemeName, const SKColorSets &colorSets) override;
+  static QColor resolvedAtomColor(const std::shared_ptr<SKAsymmetricAtom> &atom, const SKColorSet *colorSet, SKColorSet::ColorSchemeOrder order);
   void setColorSchemeOrder(SKColorSet::ColorSchemeOrder order) override {_atomColorSchemeOrder = order;}
   void setAtomForceFieldIdentifier(QString identifier, ForceFieldSets &forceFieldSets) override;
   void updateForceField(ForceFieldSets &forceFieldSets) override;

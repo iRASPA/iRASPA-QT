@@ -208,6 +208,14 @@ QVariant AtomTreeViewModel::data(const QModelIndex &index, int role) const
       }
     }
 
+    // the color dot in front of the name is only shown for atoms, not for groups
+    if (index.column() == 0 && (role == AtomColorRole || role == HasColorOverrideRole))
+    {
+      if (item->isGroup()) return QVariant();
+      if (role == AtomColorRole) return atom->color();
+      return atom->colorOverride().has_value();
+    }
+
     if ( index.isValid() && role == Qt::ForegroundRole )
     {
       if ( index.column() == 3 )

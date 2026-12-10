@@ -100,6 +100,7 @@ target_sources(iraspa PRIVATE
 
   # undo commands
   atomtreeviewchangechargecommand.cpp
+  atomtreeviewchangecoloroverridecommand.cpp
   atomtreeviewchangedisplaynamecommand.cpp
   atomtreeviewchangeelementcommand.cpp
   atomtreeviewchangeoccupancycommand.cpp

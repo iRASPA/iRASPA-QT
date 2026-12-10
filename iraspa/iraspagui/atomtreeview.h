@@ -91,6 +91,11 @@ private:
   void findNiggli();
   void findPrimitive();
   void findSymmetry();
+  std::vector<std::shared_ptr<SKAtomTreeNode>> selectedLeafNodes();
+  void changeColorOfAtoms(std::vector<std::shared_ptr<SKAtomTreeNode>> atomTreeNodes);
+  void setColorOfSelectedAtoms();
+  void resetColorOfSelectedAtoms();
+  bool isOnColorDot(QPoint position, QModelIndex &index);
   void selectionChanged(const QItemSelection &selected, const QItemSelection &deselected) override final;
   AtomTreeViewPushButtonStyledItemDelegate *pushButtonDelegate;
   AtomTreeViewRibbonVisibilityStyledItemDelegate *ribbonVisibilityDelegate;
@@ -112,7 +117,10 @@ private:
 protected:
   void keyPressEvent(QKeyEvent *event) override final;
   void mousePressEvent(QMouseEvent *e) override final;
+  void mouseReleaseEvent(QMouseEvent *e) override final;
+  void mouseDoubleClickEvent(QMouseEvent *e) override final;
 public slots:
+  void reloadAtomColors();
   void ShowContextMenu(const QPoint &pos);
   void addAtom();
   void addAtomGroup();

@@ -28,6 +28,9 @@
 #include <QItemSelection>
 #include <QDrag>
 #include <QActionGroup>
+#include <QColorDialog>
+#include <algorithm>
+#include <set>
 #include "atomtreeviewinsertatomcommand.h"
 #include "atomtreeviewinsertatomgroupcommand.h"
 #include "atomtreeviewdeleteselectioncommand.h"
@@ -37,6 +40,7 @@
 #include "atomtreeviewcopyselectiontonewmoviecommand.h"
 #include "atomtreeviewmoveselectiontonewmoviecommand.h"
 #include "atomtreeviewinvertselectioncommand.h"
+#include "atomtreeviewchangecoloroverridecommand.h"
 #include "skpdbwriter.h"
 #include "skcifwriter.h"
 #include "skmmcifwriter.h"
@@ -231,10 +235,68 @@ void AtomTreeView::mousePressEvent(QMouseEvent *e)
   {
     return;
   }
-  else
+
+  // a click on the color dot changes the color of the selection (when the row is part of it) or of that row only,
+  // handled here because the view would otherwise change the selection before the delegate sees the click
+  QModelIndex index;
+  #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    const QPoint position = e->position().toPoint();
+  #else
+    const QPoint position = e->pos();
+  #endif
+  if(e->button() == Qt::MouseButton::LeftButton && _projectTreeNode && _projectTreeNode->isEditable() && isOnColorDot(position, index))
   {
-     QTreeView::mousePressEvent(e);
+    SKAtomTreeNode *item = static_cast<SKAtomTreeNode*>(index.internalPointer());
+    std::shared_ptr<SKAtomTreeNode> node = item->shared_from_this();
+    std::vector<std::shared_ptr<SKAtomTreeNode>> selectedNodes = selectedLeafNodes();
+    if(std::find(selectedNodes.begin(), selectedNodes.end(), node) != selectedNodes.end())
+    {
+      changeColorOfAtoms(selectedNodes);
+    }
+    else
+    {
+      changeColorOfAtoms({node});
+    }
+    e->accept();
+    return;
   }
+
+  QTreeView::mousePressEvent(e);
+}
+
+void AtomTreeView::mouseReleaseEvent(QMouseEvent *e)
+{
+  QModelIndex index;
+  #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    const QPoint position = e->position().toPoint();
+  #else
+    const QPoint position = e->pos();
+  #endif
+  if(e->button() == Qt::MouseButton::LeftButton && _projectTreeNode && _projectTreeNode->isEditable() && isOnColorDot(position, index))
+  {
+    e->accept();
+    return;
+  }
+
+  QTreeView::mouseReleaseEvent(e);
+}
+
+void AtomTreeView::mouseDoubleClickEvent(QMouseEvent *e)
+{
+  // a double-click on the color dot must not start editing the name
+  QModelIndex index;
+  #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    const QPoint position = e->position().toPoint();
+  #else
+    const QPoint position = e->pos();
+  #endif
+  if(_projectTreeNode && _projectTreeNode->isEditable() && isOnColorDot(position, index))
+  {
+    e->accept();
+    return;
+  }
+
+  QTreeView::mouseDoubleClickEvent(e);
 }
 
 
@@ -957,6 +1019,20 @@ void AtomTreeView::ShowContextMenu(const QPoint &pos)
   subMenuSymmetry->addAction(&actionFindSymmetry);
   connect(&actionFindSymmetry, &QAction::triggered, this, &AtomTreeView::findSymmetry);
 
+  std::vector<std::shared_ptr<SKAtomTreeNode>> selectedAtoms = selectedLeafNodes();
+  bool hasColorOverride = std::any_of(selectedAtoms.begin(), selectedAtoms.end(),
+                                      [](const std::shared_ptr<SKAtomTreeNode> &node) {return node->representedObject()->colorOverride().has_value();});
+
+  QAction actionSetColor(tr("Set Color of Selected Atoms…"), this);
+  actionSetColor.setEnabled(isEnabled && !selectedAtoms.empty());
+  connect(&actionSetColor, &QAction::triggered, this, &AtomTreeView::setColorOfSelectedAtoms);
+  contextMenu.addAction(&actionSetColor);
+
+  QAction actionResetColor(tr("Reset to Scheme Color"), this);
+  actionResetColor.setEnabled(isEnabled && hasColorOverride);
+  connect(&actionResetColor, &QAction::triggered, this, &AtomTreeView::resetColorOfSelectedAtoms);
+  contextMenu.addAction(&actionResetColor);
+
   QMenu* subMenuSelection = contextMenu.addMenu(tr("Selection"));
   QActionGroup* selectionGroup = new QActionGroup(this);
   QAction actionSelectionInvert(tr("Invert"), this);
@@ -1058,6 +1134,101 @@ void AtomTreeView::ShowContextMenu(const QPoint &pos)
   connect(&actionExportToPOSCAR, &QAction::triggered, this, &AtomTreeView::exportToPOSCAR);
 
   contextMenu.exec(viewport()->mapToGlobal(pos));
+}
+
+std::vector<std::shared_ptr<SKAtomTreeNode>> AtomTreeView::selectedLeafNodes()
+{
+  std::vector<std::shared_ptr<SKAtomTreeNode>> nodes{};
+  if(!_iraspaStructure) return nodes;
+  std::shared_ptr<Structure> structure = std::dynamic_pointer_cast<Structure>(_iraspaStructure->object());
+  if(!structure) return nodes;
+
+  std::set<std::shared_ptr<SKAtomTreeNode>> selectedNodes{};
+  for(const std::shared_ptr<SKAtomTreeNode> &node : structure->atomsTreeController()->selectedTreeNodes())
+  {
+    if(node->isGroup())
+    {
+      std::vector<std::shared_ptr<SKAtomTreeNode>> leafNodes = node->flattenedLeafNodes();
+      selectedNodes.insert(leafNodes.begin(), leafNodes.end());
+    }
+    else
+    {
+      selectedNodes.insert(node);
+    }
+  }
+
+  // keep the order of the tree, so that the first atom is the top-most selected atom
+  for(const std::shared_ptr<SKAtomTreeNode> &node : structure->atomsTreeController()->flattenedLeafNodes())
+  {
+    if(selectedNodes.find(node) != selectedNodes.end() && node->representedObject())
+    {
+      nodes.push_back(node);
+    }
+  }
+  return nodes;
+}
+
+void AtomTreeView::changeColorOfAtoms(std::vector<std::shared_ptr<SKAtomTreeNode>> atomTreeNodes)
+{
+  if(_projectTreeNode && _projectTreeNode->isEditable())
+  {
+    if(std::shared_ptr<iRASPAProject> iRASPAProject = _projectTreeNode->representedObject())
+    {
+      if(atomTreeNodes.empty()) return;
+
+      QColor color = QColorDialog::getColor(atomTreeNodes.front()->representedObject()->color(), this, tr("Set Color of Selected Atoms"));
+      if(color.isValid())
+      {
+        AtomTreeViewChangeColorOverrideCommand *changeColorCommand = new AtomTreeViewChangeColorOverrideCommand(_mainWindow, _atomModel.get(), _iraspaStructure,
+                                                                                                                atomTreeNodes, color, nullptr);
+        iRASPAProject->undoManager().push(changeColorCommand);
+      }
+    }
+  }
+}
+
+void AtomTreeView::setColorOfSelectedAtoms()
+{
+  changeColorOfAtoms(selectedLeafNodes());
+}
+
+void AtomTreeView::resetColorOfSelectedAtoms()
+{
+  if(_projectTreeNode && _projectTreeNode->isEditable())
+  {
+    if(std::shared_ptr<iRASPAProject> iRASPAProject = _projectTreeNode->representedObject())
+    {
+      std::vector<std::shared_ptr<SKAtomTreeNode>> nodes = selectedLeafNodes();
+      nodes.erase(std::remove_if(nodes.begin(), nodes.end(),
+                                 [](const std::shared_ptr<SKAtomTreeNode> &node) {return !node->representedObject()->colorOverride().has_value();}), nodes.end());
+      if(nodes.empty()) return;
+
+      AtomTreeViewChangeColorOverrideCommand *changeColorCommand = new AtomTreeViewChangeColorOverrideCommand(_mainWindow, _atomModel.get(), _iraspaStructure,
+                                                                                                              nodes, std::nullopt, nullptr);
+      iRASPAProject->undoManager().push(changeColorCommand);
+    }
+  }
+}
+
+void AtomTreeView::reloadAtomColors()
+{
+  viewport()->update();
+}
+
+bool AtomTreeView::isOnColorDot(QPoint position, QModelIndex &index)
+{
+  index = indexAt(position);
+  if(!index.isValid() || index.column() != 0) return false;
+  if(!AtomTreeViewRibbonVisibilityStyledItemDelegate::showsColorDot(index)) return false;
+
+  QStyleOptionViewItem option;
+  #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    initViewItemOption(&option);
+  #else
+    option = viewOptions();
+  #endif
+  option.rect = visualRect(index);
+  return ribbonVisibilityDelegate->colorDotRect(option, index).contains(position);
 }
 
 void AtomTreeView::removeSymmetry()

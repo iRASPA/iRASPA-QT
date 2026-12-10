@@ -72,6 +72,7 @@ SKAsymmetricAtom::SKAsymmetricAtom(const SKAsymmetricAtom &asymmetricAtom)
   _uniqueForceFieldName = asymmetricAtom._uniqueForceFieldName;
   _elementIdentifier = asymmetricAtom._elementIdentifier;
   _color = asymmetricAtom._color;
+  _colorOverride = asymmetricAtom._colorOverride;
   _drawRadius = asymmetricAtom._drawRadius;
 
   _bondDistanceCriteria = asymmetricAtom._bondDistanceCriteria;
@@ -177,6 +178,12 @@ QDataStream &operator<<(QDataStream &stream, const std::shared_ptr<SKAsymmetricA
   stream << asymmetricAtom->_solvent;
 
   stream << asymmetricAtom->_copies;
+
+  stream << asymmetricAtom->_colorOverride.has_value();
+  if(asymmetricAtom->_colorOverride.has_value())
+  {
+    stream << *asymmetricAtom->_colorOverride;
+  }
   return stream;
 }
 
@@ -230,6 +237,19 @@ QDataStream &operator>>(QDataStream &stream, std::shared_ptr<SKAsymmetricAtom> &
   stream >> asymmetricAtom->_solvent;
 
   stream >> asymmetricAtom->_copies;
+
+  asymmetricAtom->_colorOverride = std::nullopt;
+  if(versionNumber >= 3)
+  {
+    bool hasColorOverride;
+    stream >> hasColorOverride;
+    if(hasColorOverride)
+    {
+      QColor colorOverride;
+      stream >> colorOverride;
+      asymmetricAtom->_colorOverride = colorOverride;
+    }
+  }
 
   for(const std::shared_ptr<SKAtomCopy> &atom: asymmetricAtom->_copies)
   {

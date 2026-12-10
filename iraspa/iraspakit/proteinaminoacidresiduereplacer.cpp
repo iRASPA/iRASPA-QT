@@ -126,6 +126,11 @@ namespace
     atom->setUniqueForceFieldName(uniqueForceFieldName);
     atom->setPosition(position);
     atom->setCharge(preservedAtom ? preservedAtom->charge() : 0.0);
+    if (preservedAtom && preservedAtom->colorOverride())
+    {
+      atom->setColorOverride(preservedAtom->colorOverride());
+      color = *preservedAtom->colorOverride();
+    }
     atom->setColor(color);
     atom->setDrawRadius(drawRadius);
     atom->setBondDistanceCriteria(bondDistanceCriteria);

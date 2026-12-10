@@ -2006,9 +2006,49 @@ void Structure::applyRepresentationDrawRadius(const std::vector<std::shared_ptr<
   }
 }
 
+QColor Structure::resolvedAtomColor(const std::shared_ptr<SKAsymmetricAtom> &atom, const SKColorSet *colorSet, SKColorSet::ColorSchemeOrder order)
+{
+  if(std::optional<QColor> colorOverride = atom->colorOverride())
+  {
+    return *colorOverride;
+  }
+
+  if(colorSet)
+  {
+    QString chemicalElement = PredefinedElements::predefinedElements[atom->elementIdentifier()]._chemicalSymbol;
+    switch(order)
+    {
+    case SKColorSet::ColorSchemeOrder::elementOnly:
+      if(const QColor* color = (*colorSet)[chemicalElement])
+      {
+        return *color;
+      }
+      break;
+    case SKColorSet::ColorSchemeOrder::forceFieldFirst:
+      if(const QColor* color = (*colorSet)[atom->uniqueForceFieldName()])
+      {
+        return *color;
+      }
+      if(const QColor* color = (*colorSet)[chemicalElement])
+      {
+        return *color;
+      }
+      break;
+    case SKColorSet::ColorSchemeOrder::forceFieldOnly:
+      if(const QColor* color = (*colorSet)[atom->uniqueForceFieldName()])
+      {
+        return *color;
+      }
+      break;
+    default:
+      break;
+    }
+  }
+  return QColor(0,0,0,255);
+}
+
 void Structure::setRepresentationColorSchemeIdentifier(const QString colorSchemeName, const SKColorSets &colorSets)
 {
-
   if(const SKColorSet* colorSet = colorSets[colorSchemeName])
   {
     _atomColorSchemeIdentifier = colorSchemeName;
@@ -2018,51 +2058,7 @@ void Structure::setRepresentationColorSchemeIdentifier(const QString colorScheme
     {
       if(std::shared_ptr<SKAsymmetricAtom> atom = node->representedObject())
       {
-        switch(_atomColorSchemeOrder)
-        {
-        case SKColorSet::ColorSchemeOrder::elementOnly:
-        {
-          QString chemicalElement = PredefinedElements::predefinedElements[atom->elementIdentifier()]._chemicalSymbol;
-          const QColor* color = (*colorSet)[chemicalElement];
-          if(color)
-          {
-            atom->setColor(*color);
-          }
-          break;
-        }
-        case SKColorSet::ColorSchemeOrder::forceFieldFirst:
-        {
-          const QColor* color = (*colorSet)[atom->uniqueForceFieldName()];
-          if(color)
-          {
-            atom->setColor(*color);
-            break;
-          }
-          QString chemicalElement = PredefinedElements::predefinedElements[atom->elementIdentifier()]._chemicalSymbol;
-          const QColor* color2 = (*colorSet)[chemicalElement];
-          if(color2)
-          {
-            atom->setColor(*color2);
-            break;
-          }
-          atom->setColor(QColor(0,0,0,255));
-          break;
-        }
-        case SKColorSet::ColorSchemeOrder::forceFieldOnly:
-        {
-          const QColor* color = (*colorSet)[atom->uniqueForceFieldName()];
-          if(color)
-          {
-            atom->setColor(*color);
-            break;
-          }
-          atom->setColor(QColor(0,0,0,255));
-          break;
-        }
-        default:
-          break;
-        }
-
+        atom->setColor(resolvedAtomColor(atom, colorSet, _atomColorSchemeOrder));
       }
     }
   }
